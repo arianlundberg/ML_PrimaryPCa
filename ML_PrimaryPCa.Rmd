@@ -1,0 +1,4252 @@
+---
+title: "A Novel Multiomics Machine Learning Signature Identifies Rapid Progression in Clinically Low Risk Prostate Cancer"
+subtitle: 'Alexandra Rafeletou, Faezeh Fathi, Tatjana Kiseļova, Golnaz Taheri, Arian Lundberg'
+author: "The code was written by Alexandra Rafeletou and Arian Lundberg."
+date:  "`r Sys.setlocale('LC_TIME', 'C');format(Sys.Date(),format='%B %e, %Y')`"
+header-includes:
+    - \usepackage{subfig}
+    - \usepackage{placeins}
+output:
+  bookdown::html_document2:
+    toc: TRUE
+    fig_caption: yes
+    number_sections: FALSE
+
+  bookdown::pdf_document2:
+    keep_tex: TRUE
+    toc: FALSE
+    fig_caption: yes
+    number_sections: FALSE
+
+---
+
+```{css, echo=FALSE}
+p {
+  font-size: 15px;
+}
+
+```
+**This is a R-Markdown to reproduce main and supplemental figures, by Rafeletou et al. **
+
+Please do not hesitate to contact Assist Prof. Arian Lundberg, should you have further questions at: arian.lundberg@scilifelab.se Thank you.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE,warning = FALSE, results = 'hide')
+
+```
+ 
+
+Load libraries
+```{r, warning=FALSE}
+packages <- c("tidyverse", "survival", "survminer", "data.table","cowplot", "mutSignatures", "forplo", "stats", "circlize","Gviz","GenomicRanges","rtracklayer","biomaRt","caret", "ComplexHeatmap", "AnnotationDbi", "ggVennDiagram","ggthemes","ggtext", "ggcorrplot", "corrplot","GSVA",  "msigdbr", "ggpubr", "DESeq2","fgsea","maftools", "org.Hs.eg.db","RColorBrewer","ggrepel", "NMF", "glmnet", "ggsci", "rstatix","pheatmap","igraph","ggraph","tidygraph","dplyr","corrr","patchwork","clusterProfiler","WGCNA","progressr","future.apply", "ggVennDiagram")
+
+
+lapply(packages,require, character.only = TRUE)
+'%out%' <- Negate('%in%')
+```
+
+
+Load RData files
+```{r Load_RData}
+source_folder <- "/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/"
+# Gene coordinate files 
+load(paste0(source_folder,"gene.H3K27ac.DNASE1.tracks.GR.RData"))
+chain <- rtracklayer::import.chain(paste0(source_folder,"hg38ToHg19.over.chain"))
+bw_file <- paste0(source_folder,"GSM5652338_Prostate-Epithelial-Z000000RV.bigwig")
+load(paste0(source_folder,"mart.RData"))
+
+# TCGA cohort
+load(paste0(source_folder,"TCGA_clinical_patient.RData"))
+load(paste0(source_folder,"TCGA_clinical_matrix.RData"))
+load(paste0(source_folder,"TCGA.count.data.RData"))
+load(paste0(source_folder,"TCGA_HiSeqV2.RData"))
+load(paste0(source_folder,"TCGA_CNV_data_thresholded.RData"))
+load(paste0(source_folder,"TCGA_CNV_data_non_thresholded.RData"))
+load(paste0(source_folder,"TCGA_MAF.RData"))
+load(paste0(source_folder,"TCGA_methylation_data.RData"))
+load(paste0(source_folder,"TCGA_methylation_coordinates.RData"))
+
+# MSKCC cohort
+load(paste0(source_folder,"MSKCC_clinical_patient.RData"))
+load(paste0(source_folder,"MSKCC_clinical_sample.RData"))
+load(paste0(source_folder,"MSKCC_excel.RData"))
+load(paste0(source_folder,"MSKCC_mRNA.RData"))
+
+
+# Machine learning genes
+load(paste0(source_folder,"ML_genes.RData"))
+
+```
+
+
+
+###################################################
+##### TCGA  and MSKCC cohort data preparation #####
+###################################################
+
+# TCGA cohort
+```{r, Prepare_TCGA_cohort}
+# Define sample types
+sampleIDs_normal <- TCGA_clinical_matrix["sampleID"][TCGA_clinical_matrix["sample_type"] == "Solid Tissue Normal"]
+sampleIDs_primary <- TCGA_clinical_matrix["sampleID"][TCGA_clinical_matrix["sample_type"] == "Primary Tumor"]
+sampleIDs_metastatic <- TCGA_clinical_matrix["sampleID"][TCGA_clinical_matrix["sample_type"] == "Metastatic"]
+
+
+# RNAseq data
+colnames(TCGA_HiSeqV2) <- gsub("\\.", "-", colnames(TCGA_HiSeqV2))
+
+rownames(TCGA_HiSeqV2) <- TCGA_HiSeqV2$sample;TCGA_HiSeqV2 <- TCGA_HiSeqV2[,-1]
+
+TCGA_RNAseq_normal <- TCGA_HiSeqV2[,colnames(TCGA_HiSeqV2)%like%'-11']
+
+TCGA_RNAseq_primaries <- TCGA_HiSeqV2[ , colnames(TCGA_HiSeqV2)%like%"-01"]
+
+
+# Thresholded copy number data (GISTIC)
+colnames(TCGA_CNV_data_thresholded) <- gsub("\\.", "-", colnames(TCGA_CNV_data_thresholded))
+
+TCGA_CNV_data_thresholded <- TCGA_CNV_data_thresholded %>%
+  column_to_rownames(var = 'Gene-Symbol')
+
+
+# Non-thresholded copy number data
+colnames(TCGA_CNV_data_non_thresholded) <- gsub("\\.", "-", colnames(TCGA_CNV_data_non_thresholded))
+
+TCGA_CNV_data_non_thresholded <- TCGA_CNV_data_non_thresholded %>%
+  column_to_rownames(var = 'Gene-Symbol')
+
+
+# Methylation data
+colnames(TCGA_methylation_data) <- gsub("\\.", "-", colnames(TCGA_methylation_data))
+
+TCGA_methylation_data <- TCGA_methylation_data %>%
+  column_to_rownames(var = 'sample')
+
+TCGA_methylation_normal <- TCGA_methylation_data[,colnames(TCGA_methylation_data)%like%'-11']
+
+TCGA_methylation_primaries <- TCGA_methylation_data[ , colnames(TCGA_methylation_data)%like%"-01"]
+
+
+# Final data
+TCGA_data <- TCGA_clinical_matrix %>%
+  filter(sample_type == "Primary Tumor") %>%
+  dplyr:: select(sampleID, 
+                 X_PATIENT,
+                 age_at_initial_pathologic_diagnosis,
+                 radiation_therapy,
+                 clinical_T,
+                 pathologic_T,
+                 gleason_score,
+                 psa_value,
+                 number_of_lymphnodes_positive_by_he
+                 ) %>%
+  dplyr::rename(PATIENT_ID = X_PATIENT)
+
+TCGA_data <- left_join(TCGA_data, dplyr::select(TCGA_clinical_patient, PATIENT_ID, PFS_STATUS, PFS_MONTHS), by = "PATIENT_ID")
+```
+
+
+```{r, TCGA_cohort_clinical_parameters}
+# Age
+TCGA_data <- TCGA_data %>%
+  dplyr::rename(Age = age_at_initial_pathologic_diagnosis)
+
+TCGA_data$Age <- as.numeric(TCGA_data$Age)
+
+
+# Radiotherapy
+TCGA_data <- TCGA_data %>%
+  mutate(Radiotherapy = case_when(
+    radiation_therapy == "YES" ~ "Yes",
+    radiation_therapy == "NO" ~ "No",
+    TRUE ~ NA
+  ))
+
+TCGA_data$Radiotherapy <- as.factor(TCGA_data$Radiotherapy)
+TCGA_data$Radiotherapy <- relevel(TCGA_data$Radiotherapy, ref = "No")
+
+
+# Lymph node metastasis
+TCGA_data <- TCGA_data %>%
+  mutate(Node = case_when(
+    is.na(number_of_lymphnodes_positive_by_he) ~ NA,
+    number_of_lymphnodes_positive_by_he == 0 ~ "No",
+    TRUE ~ "Yes"
+  ))
+
+TCGA_data$Node <- as.factor(TCGA_data$Node)
+TCGA_data$Node <- relevel(TCGA_data$Node, ref = "No")
+
+
+# Survival data
+TCGA_data <- TCGA_data %>%
+  mutate(PFS_EVENT = case_when(
+    PFS_STATUS == "0:CENSORED" ~ 0, 
+    PFS_STATUS == "1:PROGRESSION" ~ 1,
+    TRUE ~ NA
+  ))
+
+```
+
+
+# Supplemental Figure 1B
+```{r, Figure_S1B, warning=FALSE, fig.width=14, fig.height=8}
+TCGA_data <- TCGA_data %>%
+  mutate(Detailed_NCCN = case_when(
+         psa_value < 10 & gleason_score == 6 & clinical_T %in% c("T1a", "T1b", "T1c", "T2a") ~ "Low_risk",
+         
+         psa_value > 20  & gleason_score >= 8 ~ "veryHigh",   
+         psa_value > 20 & clinical_T %in% c("T3a", "T3b", "T4") ~ "veryHigh",
+         gleason_score >= 8 & clinical_T %in% c("T3a", "T3b", "T4") ~ "veryHigh",
+         
+         psa_value > 20 ~ "High",
+         gleason_score >= 8 ~ "High",
+         clinical_T %in% c("T3a", "T3b", "T4") ~ "High",
+         
+         psa_value <= 20 & psa_value >= 10 &  gleason_score == 7 ~ "Intermediate_unf",
+         psa_value <= 20 & psa_value >= 10 & clinical_T %in% c("T2b", "T2c") ~ "Intermediate_unf",
+         gleason_score == 7 & clinical_T %in% c("T2b", "T2c") ~ "Intermediate_unf",
+         
+         psa_value <= 20 & psa_value >= 10 ~ "Intermediate_f",
+         gleason_score == 7 ~ "Intermediate_f",
+         clinical_T %in% c("T2b", "T2c") ~ "Intermediate_f", 
+         
+         TRUE ~ "Low_risk"
+         ))
+
+
+
+
+TCGA_data$Detailed_NCCN <- factor(TCGA_data$Detailed_NCCN,
+                                  levels = c("Low_risk",
+                                             "Intermediate_f",
+                                             "Intermediate_unf",
+                                             "High",
+                                             "veryHigh"))
+
+
+TCGA_Low_Inter_High_KM <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ Detailed_NCCN, data = TCGA_data)
+logrank_TCGA_Low_Inter_High <- pairwise_survdiff(Surv(PFS_MONTHS, PFS_EVENT) ~ Detailed_NCCN, data = TCGA_data)
+
+
+
+Figure_S1B <- ggsurvplot(TCGA_Low_Inter_High_KM,
+                        title = "TCGA PFS NCCN groups",
+                        legend.title = "Detailed NCCN groups",
+                        legend.labs = c("Low", 
+                                        "Intermediate favourable",
+                                        "Intermediate unfavourable",
+                                        "High",
+                                        "Very high"),
+                        legend = "right",
+                        palette = c("darkgreen",
+                                    "royalblue",
+                                    "orange",
+                                    "blueviolet",
+                                    "darkred"),
+                        risk.table = TRUE,
+                        font.legend =11,
+                        xlab = "Time (months)",
+                        pval = TRUE,
+                        data = TCGA_data) 
+
+
+
+Figure_S1B
+
+print(logrank_TCGA_Low_Inter_High) 
+
+
+s1b <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ Detailed_NCCN, data = TCGA_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ Detailed_NCCN, data = TCGA_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+```
+
+
+
+```{r, TCGA_cohort_NCCN_risk_stratification_merged}
+
+TCGA_data <- TCGA_data %>%
+  mutate(NCCN = case_when(
+    psa_value > 20 ~ "High/veryHigh",
+    gleason_score >= 8 ~ "High/veryHigh",
+    clinical_T %in% c("T3a", "T3b", "T4") ~ "High/veryHigh",
+    TRUE ~ "Low/Inter"
+  ))
+
+TCGA_data$NCCN <- as.factor(TCGA_data$NCCN)
+TCGA_data$NCCN <- relevel(TCGA_data$NCCN, ref = "Low/Inter")
+
+```
+
+
+# MSKCC cohort
+```{r, Prepare_MSKCC_cohort}
+MSKCC_data <- MSKCC_excel %>%
+  filter(Type == "PRIMARY") %>% 
+  dplyr::select(`Sample ID`,
+                DxAge,
+                ClinT_Stage,
+                PathStage,
+                PreTxPSA,
+                Race,
+                Num_Nodes_Positive,
+                BCR_FreeTime, 
+                BCR_Event) %>%
+  dplyr::rename(SAMPLE_ID = `Sample ID`)
+
+
+
+
+MSKCC_data <- left_join(MSKCC_data, dplyr::select(MSKCC_clinical_sample, SAMPLE_ID, GLEASON_SCORE, ERG_FUSION_ACGH, TMB_NONSYNONYMOUS), by = "SAMPLE_ID")
+
+
+```
+
+
+```{r, MSKCC_cohort_clinical_parameters, warning=FALSE}
+# Age
+MSKCC_data$Age <- as.numeric(MSKCC_data$DxAge)
+
+
+# PSA
+MSKCC_data$PreTxPSA <- as.numeric(MSKCC_data$PreTxPSA)
+
+
+# Gleason score
+MSKCC_data$GLEASON_SCORE <- as.numeric(MSKCC_data$GLEASON_SCORE)
+
+
+# BCR
+MSKCC_data$BCR_FreeTime <- round(as.numeric(MSKCC_data$BCR_FreeTime),digits = 0)
+
+MSKCC_data <- MSKCC_data %>%
+  mutate(BCR_Event_numeric = case_when(
+    BCR_Event == "BCR_Algorithm" ~ "1",
+    BCR_Event == "NO" ~ "0",
+    TRUE ~ NA
+  ))
+  
+
+MSKCC_data$BCR_Event_numeric <- as.numeric(MSKCC_data$BCR_Event_numeric)
+
+
+# Race
+MSKCC_data$Race_detailed <- MSKCC_data$Race
+
+MSKCC_data <- MSKCC_data %>%
+  mutate(Race = case_when(
+    Race_detailed == "White Non Hispanic" ~ "White",
+    Race_detailed %in% c("Black Hispanic", "Black Non Hispanic") ~ "Black",
+    TRUE ~ "Other"
+  ))
+
+MSKCC_data$Race <- as.factor(MSKCC_data$Race)
+MSKCC_data$Race <- relevel(MSKCC_data$Race, ref = "White")
+
+
+# Lymph node metastasis
+MSKCC_data <- MSKCC_data %>%
+  mutate(Node = case_when(
+    Num_Nodes_Positive == "NA" ~ NA,
+    Num_Nodes_Positive == "0" ~ "No",
+    TRUE ~ "Yes"
+  ))
+
+
+# ERG fusion
+MSKCC_data$'ERG fusion' <- as.factor(MSKCC_data$ERG_FUSION_ACGH)
+MSKCC_data$'ERG fusion' <- relevel(MSKCC_data$'ERG fusion', ref = "Flat")
+
+```
+
+
+# Supplemental Figure 1C
+```{r, Figure_S1C, warning=FALSE, fig.width=10, fig.height=7}
+
+MSKCC_data <- MSKCC_data %>%
+  mutate(Detailed_NCCN = case_when(
+         PreTxPSA < 10 & GLEASON_SCORE == 6 & ClinT_Stage %in% c("T1A", "T1B", "T1C", "T2A") ~ "Low_risk",
+         
+         PreTxPSA > 20 & GLEASON_SCORE >= 8 ~ "veryHigh",
+         PreTxPSA > 20 & ClinT_Stage %in% c("T3", "T3A", "T3B", "T4") ~ "veryHigh",
+         GLEASON_SCORE >= 8 & ClinT_Stage %in% c("T3", "T3A", "T3B", "T4") ~ "veryHigh",
+         
+         PreTxPSA > 20 ~ "High",
+         GLEASON_SCORE >= 8 ~ "High",
+         ClinT_Stage %in% c("T3", "T3A", "T3B", "T4") ~ "High",
+         
+         PreTxPSA <= 20 & PreTxPSA >= 10 &  GLEASON_SCORE == 7 ~ "Intermediate_unf",
+         PreTxPSA <= 20 & PreTxPSA >= 10 & ClinT_Stage %in% c("T2B", "T2C") ~ "Intermediate_unf",
+         GLEASON_SCORE == 7 & ClinT_Stage %in% c("T2B", "T2C") ~ "Intermediate_unf",
+         
+         PreTxPSA <= 20 & PreTxPSA >= 10 ~ "Intermediate_f",
+         GLEASON_SCORE == 7 ~ "Intermediate_f",
+         ClinT_Stage %in% c("T2B", "T2C") ~ "Intermediate_f", 
+         TRUE ~ "Low/Inter"
+  ))
+
+MSKCC_data$Detailed_NCCN <- factor(MSKCC_data$Detailed_NCCN,
+                                  levels = c("Low_risk",
+                                             "Intermediate_f",
+                                             "Intermediate_unf",
+                                             "High",
+                                             "veryHigh"))
+
+
+MSKCC_Low_Inter_High_KM <- survfit(Surv(BCR_FreeTime, BCR_Event_numeric) ~ Detailed_NCCN, data = MSKCC_data)
+logrank_MSKCC_Low_Inter_High <- pairwise_survdiff(Surv(BCR_FreeTime, BCR_Event_numeric) ~ Detailed_NCCN, data = MSKCC_data)
+
+
+
+Figure_S1C <- ggsurvplot(MSKCC_Low_Inter_High_KM,
+                        title = "MSKCC BCR NCCN groups",
+                        legend.title = "Detailed NCCN",
+                        legend.labs = c("Low", 
+                                        "Intermediate favourable",
+                                        "Intermediate unfavourable",
+                                        "High",
+                                        "Very high"),
+                        legend = "right",
+                        palette = c("darkgreen",
+                                    "royalblue",
+                                    "orange",
+                                    "blueviolet",
+                                    "darkred"),
+                        risk.table = TRUE,
+                        font.legend =11,
+                        xlab = "Time (months)",
+                        pval = TRUE,
+                        data = MSKCC_data)
+
+Figure_S1C
+
+print(logrank_MSKCC_Low_Inter_High) 
+
+
+
+s1c <- merge(as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ Detailed_NCCN, data = MSKCC_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ Detailed_NCCN, data = MSKCC_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+```
+
+
+```{r,  MSKCC_cohort_NCCN_risk_stratification_merged}
+MSKCC_data <- MSKCC_data %>%
+  mutate(NCCN = case_when(
+    PreTxPSA > 20 ~ "High/veryHigh",
+    GLEASON_SCORE >= 8 ~ "High/veryHigh",
+    ClinT_Stage %in% c("T3", "T3A", "T3B", "T4") ~ "High/veryHigh",
+    TRUE ~ "Low/Inter"
+  ))
+
+
+MSKCC_data$NCCN <- as.factor(MSKCC_data$NCCN)
+MSKCC_data$NCCN <- relevel(MSKCC_data$NCCN, ref = "Low/Inter")
+```
+
+
+
+
+# Figure 1A
+```{r, Figure_1A, warning=FALSE, fig.width=7, fig.height=5}
+pfs_NCCN <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN , data = TCGA_data)
+
+logrank_pfs_NCCN <- survdiff(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN , data = TCGA_data)
+
+format.pval(logrank_pfs_NCCN$pvalue, digits = 5)
+
+
+
+Figure_1A <- ggsurvplot(pfs_NCCN, 
+                       palette = c("#3A6AB6", "#EB9C08"), 
+                       pval=TRUE,
+                       data = TCGA_data,
+                       legend.labs = c("Low/Inter-risk", "High/Very High-risk"),
+                       legend.title = "Risk group",
+                       font.legend = 13,
+                       title = "Progression Free Survival (TCGA cohort)", xlab = "Time (months)",
+                       risk.table = TRUE) 
+
+Figure_1A 
+
+
+f1a <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN, data = TCGA_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN, data = TCGA_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+```
+
+
+#Figure 1B
+```{r, Figure_1B, fig.width=7, fig.height=5}
+bcr_MSKCC <- survfit(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN , data = MSKCC_data)
+
+logrank_bcr_MSKCC <- survdiff(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN , data = MSKCC_data)
+logrank_bcr_MSKCC
+format.pval(logrank_bcr_MSKCC$pvalue, digits = 5)
+
+
+
+
+Figure_1B <- ggsurvplot(bcr_MSKCC, 
+                       palette = c("#3A6AB6", "#EB9C08"), 
+                       data = MSKCC_data,
+                       legend.labs = c("Low/Inter-risk", "High/Very High-risk"),
+                       pval = TRUE,
+                       legend.title = "Risk group",
+                       font.legend = 13,
+                       title = "Biochemical recurrence (MSKCC cohort)", xlab = "Time (months)",
+                       risk.table = TRUE) 
+
+Figure_1B
+
+
+f1B <- merge(as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN, data = MSKCC_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN, data = MSKCC_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+```
+
+
+#Figure 1C
+```{r, Figure_1C, warning=FALSE, fig.width=12, fig.height=5}
+
+Cox_model_TCGA <-coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN  + Age  + Radiotherapy + Node, data = TCGA_data)
+
+Figure_1C <- forplo::forplo(Cox_model_TCGA,
+                            em = 'HR',
+                            row.labels = c('Risk NCCN [High/Very High]',
+                                           'Age',
+                                           'Radiotherapy [Positive]',
+                                           'Node [Positive]'),
+                            prop = F,
+                            size = 4,
+                            ci.lwd = 3,
+                            col = 'royalblue4',
+                            insig.col = 'gray',
+                            left.align = T,
+                            margin.left = 14,
+                            title = 'TCGA cohort')
+  
+  
+
+f1C <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN  + Age  + Radiotherapy + Node, data = TCGA_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ NCCN  + Age  + Radiotherapy + Node, data = TCGA_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+
+```
+
+
+#Figure 1D
+```{r, Figure 1D, fig.width=12, fig.height=5}
+
+Cox_model_MSKCC <- coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN  + Age  + Race + Node + `ERG fusion`, data = MSKCC_data)
+
+
+Figure_1D <- forplo::forplo(Cox_model_MSKCC,
+                            em = 'HR',
+                            row.labels = c('Risk NCCN [High/Very High]',
+                                           'Age',
+                                           'Ancestry [Black]',
+                                           'Ancestry [Other]',
+                                           'Node [Positive]',
+                                           'ERG Fusion [Negative]',
+                                           'ERG Fusion [Positive]'),
+                            prop = F,
+                            size = 4,
+                            ci.lwd = 3,
+                            col = 'royalblue4',
+                            insig.col = 'gray',
+                            left.align = T,
+                            margin.left = 14,
+                            title = 'MSKCC cohort')
+
+
+f1d <- merge(as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN  + Age  + Race + Node + `ERG fusion`, data = MSKCC_data))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ NCCN  + Age  + Race + Node + `ERG fusion`, data = MSKCC_data))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+
+```
+
+
+
+
+
+################################
+### DEA and Copy number data ###
+################################
+
+
+# Figure 1E
+```{r, Figure_1E, warning=FALSE, fig.width=10, fig.height=7}
+set.seed(100)
+
+TCGA_counts <- TCGA.count.data %>%
+  dplyr::select(any_of(TCGA_data$sampleID))
+
+
+TCGA_deseq_coldata <- TCGA_data %>%
+  filter(sampleID %in% colnames(TCGA_counts)) %>% 
+  dplyr::select(sampleID, NCCN)
+
+
+TCGA_deseq_coldata <- na.omit(TCGA_deseq_coldata) 
+
+
+dds <- DESeq2::DESeqDataSetFromMatrix(countData = TCGA_counts,
+                                      colData = TCGA_deseq_coldata,
+                                      design = ~ NCCN  )
+
+
+keep <- rowSums(counts(dds)) >= 10
+dds <- dds[keep, ]
+
+
+dds_computed <- DESeq2::DESeq(dds)
+
+# Process results
+TCGA_DEA_results <- DESeq2::results(dds_computed)
+
+res <- DESeq2::lfcShrink(dds_computed, coef = 2, res = TCGA_DEA_results)
+res <- res[order(-abs(res$log2FoldChange), res$padj), ]
+res <- na.omit(res)
+
+res_sig <- res[!is.na(res$padj) & res$padj < 0.05, ]
+
+res_up <- res_sig[order(-res_sig$log2FoldChange), ]
+res_down <- res_sig[order(res_sig$log2FoldChange), ] 
+
+top50_up <- head(res_up, 50)
+top50_down <- head(res_down, 50)
+
+
+res_df <- as.data.frame(res) 
+
+res_df$log10p  <- -log10(res_df$padj)
+
+res_df$Status = ifelse(res_df$log10p > 2 & res_df$log2FoldChange >= 1,'Up-reg in High/Very High-risk',
+                         ifelse(res_df$log10p > 2 & res_df$log2FoldChange <= -1,'Up-reg in Low/Inter-risk',
+                                'Stable'))
+
+id_labels <- which(res_df$log10p > 2 & abs(res_df$log2FoldChange) >= 1)
+
+
+res_df$names <- NA;res_df[id_labels,]$names <- rownames(res_df[id_labels,])
+res_df <- tibble::add_column(Genes=rownames(res_df), .data= res_df,.before = 'baseMean')
+
+
+Figure_1E <- ggplot(data = res_df,
+                    aes(x = log2FoldChange,
+                        y = log10p,
+                        colour=Status,label=names)) +
+  geom_point(alpha=0.8, size=2) +
+  geom_text_repel(max.overlaps = 10, 
+                  na.rm = T,
+                  color='black',
+                  min.segment.length = unit(0, 'lines'),
+                  segment.size  = 0.2,
+                  segment.color = "grey50",
+                  direction     = "x",) +
+  scale_color_manual(values=c("#2A6EBBFF", "grey","#F0AB00FF"),
+                     breaks = c('Up-reg in Low/Inter-risk','Stable','Up-reg in High/Very High-risk'))+
+  geom_vline(xintercept=c(-1,1), lty=4, col="black", lwd=0.8) +
+  geom_hline(yintercept = 2, lty=4, col="black", lwd=0.8) +
+  labs(x=expression(Log[2]~FC),
+       y=expression(-Log[10]~FDR),
+       title="DE genes in High/Very High-risk vs. Low/Inter-risk PRAD tumors")  +
+  theme_bw(base_size = 15,base_rect_size = 2)+
+  theme(plot.title = element_text(hjust = 0.5, size = 15, face = 'bold'),
+        legend.text = element_text(size=15),
+        legend.key.height = unit(1,'cm'),
+        legend.title = element_text(size=0),
+        legend.position="bottom")
+
+Figure_1E
+
+
+```
+
+
+# Figure 1F
+```{r, Figure_1F, warning=FALSE, fig.width=7, fig.height= 7}
+set.seed(100)
+
+Hallmark_pathways <- msigdbr(species = "Homo sapiens", collection = "H")
+Hallmark_list <- split(Hallmark_pathways$gene_symbol, Hallmark_pathways$gs_name)
+
+
+gene_ranks <- sign(res$log2FoldChange) * -log10(res$pvalue)
+names(gene_ranks) <- rownames(res)
+gene_ranks <- sort(gene_ranks, decreasing = TRUE)
+
+fgsea_TCGA_NCCN <- fgsea(pathways = Hallmark_list, 
+                   stats = gene_ranks,
+                   minSize = 15,
+                   maxSize = 500,
+                   nperm = 5000)
+
+
+res_fgsea <- fgsea_TCGA_NCCN[order(fgsea_TCGA_NCCN$pval), ]
+
+
+topPathways_TCGA <- res_fgsea %>%
+  filter(padj <= 0.05)
+
+
+topPathways_TCGA$pathway <- gsub("HALLMARK_", "", topPathways_TCGA$pathway)
+topPathways_TCGA$pathway <- gsub("_", " ", topPathways_TCGA$pathway)
+
+Figure_1F <- ggplot(topPathways_TCGA, aes(x = NES, y = reorder(pathway, NES))) +
+  geom_col(aes(fill = NES > 0)) +
+  scale_fill_bmj()+
+  scale_y_discrete(position = "left") +
+  labs(x = "Normalized Enrichment Score (NES)", y = "") +
+  theme_bw(base_size = 15,base_rect_size = 2) +
+  theme(axis.text.y.left = element_text(size = 10, angle = 20),
+        axis.text.x = element_text(size = 12),
+        legend.position = 'none',
+        axis.title = element_text(size=14),
+        plot.title = element_text(size=20, face = 'bold'),) 
+
+Figure_1F
+
+
+```
+
+
+# Supplemental Figure 3A
+```{r, Figure_S3A, warning=FALSE, fig.width=15, fig.heigth=15}
+set.seed(100)
+
+Oncogenic_db <- msigdbr(species = "Homo sapiens", collection = c('C6'))
+WIKI_db <- msigdbr(species = "Homo sapiens", collection = c('C2'), subcollection = "CP:WIKIPATHWAYS")
+KEGG_db <- msigdbr(species = "Homo sapiens", collection = c('C2'), subcollection = "CP:KEGG_MEDICUS")
+GO_db <- msigdbr(species = "Homo sapiens", collection = c('C5'))
+Reactome_db <- msigdbr(species = "Homo sapiens", collection = c('C2'), subcollection = "CP:REACTOME")
+
+
+WIKI_list = split(x = WIKI_db$gene_symbol, f = WIKI_db$gs_name)
+KEGG_list = split(x = KEGG_db$gene_symbol, f = KEGG_db$gs_name)
+GO_list = split(x = GO_db$gene_symbol, f = GO_db$gs_name)
+RA_list = split(x = Reactome_db$gene_symbol, f = Reactome_db$gs_name)
+
+
+genes.list.db <- c(WIKI_list,KEGG_list,GO_list,RA_list)
+
+
+genes.db <- rbind(Oncogenic_db,WIKI_db,Reactome_db)
+pid2gene <- genes.db %>% dplyr::select(gs_id,ncbi_gene) 
+pid2name <- genes.db %>% dplyr::select(gs_id,gs_name) 
+
+
+fgsea_sup_TCGA_NCCN <- fgsea(pathways = c(WIKI_list,
+                                          KEGG_list,
+                                          GO_list,
+                                          RA_list),
+                             stats = gene_ranks,
+                             minSize = 15,
+                             maxSize = 500,
+                             nperm = 5000)
+
+
+
+fgseaRes <- fgsea_sup_TCGA_NCCN[order(fgsea_sup_TCGA_NCCN$pval), ]
+fgseaRes$group <- str_extract(fgseaRes$pathway, "^[^_]+")
+fgseaRes$group <- factor(fgseaRes$group,levels = c('WP','HP','KEGG','REACTOME','GOBP','GOCC','GOMF'))
+
+
+
+
+fgseaRes <- fgseaRes %>%
+  dplyr::group_by(group) %>%
+  dplyr::mutate(rank_NES = rank(NES, ties.method = "first"),
+                n = length(cur_group_rows()), 
+                label = ifelse(rank_NES <= 5 | rank_NES > (n - 5), pathway, "")) %>%
+  dplyr::ungroup()
+
+
+topMulti <- fgseaRes %>%
+  filter(padj < 0.05) %>%
+  mutate(Risk_group = case_when(
+    NES > 0 ~ "High/Very High-risk",
+    NES < 0 ~ "Low/Inter-risk",
+    TRUE ~ NA
+  ))
+
+topMulti$Risk_group <- as.factor(topMulti$Risk_group)
+topMulti$Risk_group <- relevel(topMulti$Risk_group, ref = "Low/Inter-risk")
+
+topMulti$NES <- abs(topMulti$NES)
+
+
+Figure_S3A <- ggplot(topMulti, aes(x = group, y = NES, size = size, color = group)) +
+  geom_point(alpha = 0.7) +
+  facet_wrap(~Risk_group,scale='free_y')+
+  theme_base(base_size = 20) +
+  scale_color_colorblind()+
+  theme(axis.text.x= element_text(size = 20, angle = 90, hjust = 1, vjust = 0.5),
+        axis.title.x = element_blank(),
+        strip.text = element_text(face = 'bold',size = 17, color = "white"), strip.background = element_rect(fill = 'black'),
+        plot.title = element_text(face = "bold", size = 18), panel.background = element_rect(fill = "white"),
+        axis.title = element_text(size = 20),
+        legend.position = "bottom")+
+  geom_text_repel(aes(label = label),hjust = 0.5, size = 3,max.overlaps = 4)
+
+Figure_S3A
+
+```
+
+#Copy number data
+
+# Supplemental Figure 3B
+```{r, Figure_S3B, fig.width=15, fig.height=15}
+
+mat <- as.matrix(TCGA_CNV_data_thresholded[ , ])
+
+mat <- mat[ ,colnames(mat)%in%TCGA_deseq_coldata$sampleID]
+
+mat_char <- apply(mat, c(1, 2), function(x) {
+  if (x == -2) return("DeepDel")
+  else if (x == -1) return("ShallowDel")
+  else if (x == 0) return("Neutral")
+  else if (x == 1) return("Gain")
+  else if (x == 2) return("Amp")
+  else return("Neutral")  # fallback
+})
+
+
+# Define how each alteration type should be drawn
+alter_fun = list(
+  background = function(x, y, w, h) grid.rect(x, y, w, h, gp = gpar(fill = "white", col = NA)),
+  Neutral = function(x, y, w, h) grid.rect(x, y, w*0.9, h*0.9, gp = gpar(fill = "white", col = NA)),  # <- add this
+  DeepDel = function(x, y, w, h) grid.rect(x, y, w*0.9, h*0.9, gp = gpar(fill = "#08306B", col = NA)),
+  ShallowDel = function(x, y, w, h) grid.rect(x, y, w*0.9, h*0.9, gp = gpar(fill = "#4292C6", col = NA)),
+  Gain = function(x, y, w, h) grid.rect(x, y, w*0.9, h*0.9, gp = gpar(fill = "#FC9272", col = NA)),
+  Amp = function(x, y, w, h) grid.rect(x, y, w*0.9, h*0.9, gp = gpar(fill = "#99000D", col = NA))
+)
+
+
+col = c(DeepDel = "#08306B",
+        ShallowDel = "#4292C6",
+        Gain = "#FC9272",
+        Amp = "#99000D",
+        Neutral = "white")
+
+NCCN_vector <- TCGA_deseq_coldata$NCCN[match(colnames(mat_char), TCGA_deseq_coldata$sampleID)]
+names(NCCN_vector) <- colnames(mat_char)
+NCCN_vector <- factor(NCCN_vector, labels = c('Low/Inter-risk','High/Very High-risk'))
+risk_colors <- c("High/Very High-risk" = "#F0AB00FF", "Low/Inter-risk" = "#2A6EBBFF")
+
+
+top_annotation <- HeatmapAnnotation(Risk = NCCN_vector,
+                                    col = list(Risk = risk_colors),
+                                    annotation_name_side = "left")
+
+
+top50DE.genes <- data.frame(genes=rownames(mat_char[rownames(mat_char)%in%unique(c(rownames(top50_up)[1:50],rownames(top50_down)[1:50])),]))
+top50DE.genes$split <- ifelse(top50DE.genes$genes%in%rownames(top50_up)[1:50],'Up-reg in High/Very High-risk','Up-reg in Low/Inter-risk')
+
+Figure_S3B <- draw(oncoPrint(
+  mat_char[rownames(mat_char)%in%top50DE.genes$genes,colnames(mat_char)%in%TCGA_deseq_coldata$sampleID],
+  alter_fun = alter_fun,
+  col = col,
+  remove_empty_columns = TRUE,
+  top_annotation = top_annotation,
+  remove_empty_rows = TRUE,
+  show_column_names = FALSE,
+  show_pct = F,
+  show_row_names = TRUE,
+  column_split = NCCN_vector,
+  row_split = top50DE.genes$split,
+  heatmap_legend_param = list(title = "Copy Number Alteration",
+                              at = c("DeepDel", "ShallowDel", "Gain", "Amp"),
+                              labels = c("Deep Deletion", "Shallow Deletion", "Gain", "Amplification")
+                              )))
+
+
+```
+
+
+# Figure 1G
+```{r, Figure_1G, fig.width=12, fig.height=12}
+CNV_High <- TCGA_CNV_data_thresholded %>%
+  dplyr::select(any_of(TCGA_deseq_coldata["sampleID"][TCGA_deseq_coldata["NCCN"] == "High/veryHigh"]))
+
+genes_up <- rownames(top50_up)
+genes_down <- rownames(top50_down)
+
+
+CNV_High_Up50 <- CNV_High[row.names(CNV_High) %in% genes_up, ]
+
+CNV_High_Up50$Gain <- rowMeans(CNV_High_Up50[ , ] > 0) *100
+CNV_High_Up50$Loss <- - rowMeans(CNV_High_Up50[ , ] < 0) *100
+
+CNV_High_Up50 <- CNV_High_Up50 %>%
+  dplyr::select(Gain, Loss) %>%
+  rownames_to_column(var = "Gene")
+
+
+CNV_High_Down50 <- CNV_High[row.names(CNV_High) %in% genes_down, ]
+
+CNV_High_Down50$Gain <- rowMeans(CNV_High_Down50[ , ] > 0) *100
+CNV_High_Down50$Loss <- - rowMeans(CNV_High_Down50[ , ] < 0) *100
+
+CNV_High_Down50 <- CNV_High_Down50 %>%
+  dplyr::select(Gain, Loss) %>%
+  rownames_to_column(var = "Gene")
+
+
+CNV_High_Up50 <- pivot_longer(CNV_High_Up50, 2:3, names_to = "G_or_L", values_to = "Percent")
+CNV_High_Up50$Type <- "Up-reg in High/Very High-risk"
+
+CNV_High_Down50 <- pivot_longer(CNV_High_Down50, 2:3, names_to = "G_or_L", values_to = "Percent")
+CNV_High_Down50$Type <- "Up-reg in Low/Inter-risk"
+
+
+CNVs_High_all <- rbind(CNV_High_Up50, CNV_High_Down50)
+
+
+gene_order <- CNVs_High_all %>%
+  dplyr::group_by(Gene) %>%
+  dplyr::summarise(MaxFreq = max(abs(Percent))) %>%
+  dplyr::arrange(desc(MaxFreq)) %>%
+  dplyr::pull(Gene)
+
+CNVs_High_all$Gene <- factor(CNVs_High_all$Gene, levels = CNVs_High_all %>%
+                               dplyr::group_by(Type) %>%
+                               dplyr::arrange(if_else(Type == 'Up-reg in Low/Inter-risk', -Percent, Percent),.by_group = TRUE) %>%
+                               ungroup() %>%
+                               dplyr::arrange(factor(Type, levels = c('Up-reg in High/Very High-risk',
+                                                                      'Up-reg in Low/Inter-risk'))) %>%
+                               dplyr::pull(Gene) %>% unique())
+
+
+Figure_1G <- ggplot(CNVs_High_all, aes(x = Percent, y = Gene, fill = G_or_L)) +
+  geom_bar(stat = "identity", width = 0.7) + 
+  facet_wrap(~Type, scales = "free") +
+  xlim(-60,60) +
+  scale_fill_manual(values = c(Gain = "red", Loss = "blue")) +
+  labs(y = "Frequency (%)",
+       x = "Top differentially expressed genes",
+       fill = "CN change") +
+  theme_base(base_size = 20) +
+  theme(strip.text = element_text(face = 'bold',size = 15,color = "white"),strip.background = element_rect(fill = 'black'),
+          plot.title = element_text(face = "bold", size = 18),
+          axis.title = element_text(size = 18),panel.background = element_rect(fill = "white"),
+          legend.position = "bottom")
+
+Figure_1G
+
+```
+
+
+
+###############################
+### Machine learning output ###
+###############################
+
+
+```{r, Prepare_ML_genes}
+
+ML_long <- pivot_longer(ML_genes, cols = c("High_Risk", "Low_Risk"), names_to = "Risk_group", values_to = "Gene")
+
+common.genes <- intersect(ML_genes$High_Risk,ML_genes$Low_Risk)
+
+ML_uniques <- ML_long[ML_long$Gene%out%common.genes,]
+
+```
+
+
+```{r, Prepare_patient_data}
+TCGA_RNAseq_primary_ML <- TCGA_RNAseq_primaries %>%
+  filter(row.names(TCGA_RNAseq_primaries) %in% c(ML_uniques$Gene, "GNB2L1")) %>% #match alias RACK1
+  rownames_to_column(var = "Gene")
+
+
+long_RNA_seq <- pivot_longer(TCGA_RNAseq_primary_ML, cols = 2:ncol(TCGA_RNAseq_primary_ML), names_to = "sampleID", values_to = "Expression")
+
+long_RNA_seq <- left_join(long_RNA_seq, TCGA_deseq_coldata, by = "sampleID")
+
+```
+
+
+```{r, Assess_ML_genes_significance}
+
+
+check_sig_ML <- data.frame()
+
+for(each_gene in unique(long_RNA_seq$Gene)) {
+  temp_df <- subset(long_RNA_seq, Gene == each_gene)
+  p_value <- wilcox.test(temp_df$Expression ~ temp_df$NCCN)$p.value 
+  
+  res_df <- data.frame(each_gene, p_value)
+  
+  check_sig_ML <- rbind(check_sig_ML, res_df)
+}
+
+check_sig_ML$each_gene[check_sig_ML$each_gene == "GNB2L1"] <- "RACK1" # match alias back
+
+check_sig_ML <- merge(check_sig_ML, ML_uniques, by.x = "each_gene", by.y = "Gene")
+
+
+
+pval_highML_genes <- check_sig_ML %>%
+  filter(p_value < 0.05 & Risk_group == "High_Risk") 
+
+pval_lowML_genes <- check_sig_ML %>%
+  filter(p_value < 0.05 & Risk_group == "Low_Risk")
+
+```
+
+
+
+
+# ELASTIC NET
+
+```{r, Prepare_elastic_net_input_data}
+data_cox <- TCGA_RNAseq_primary_ML %>%
+  filter(Gene %in% pval_highML_genes$each_gene) %>%
+  column_to_rownames(var = "Gene") %>%
+  dplyr::select(any_of (TCGA_data$sampleID[!is.na(TCGA_data$PFS_EVENT)]))
+
+data_cox <- as.data.frame(t(data_cox))
+
+data_cox <- merge(data_cox, dplyr::select(TCGA_data, sampleID, Age, Radiotherapy, Node, NCCN, PFS_MONTHS, PFS_EVENT), by.x = "row.names", by.y = "sampleID")
+
+data_cox <- data_cox %>%
+  column_to_rownames(var = "Row.names")
+
+```
+
+
+# Figure 2A
+```{r, Figure_2A fig.width=6, fig.height=5}
+X <- scale(as.matrix(data_cox[, c(ncol(data_cox)-6:ncol(data_cox))])) # Exclude the clinical variables
+
+Y <- Surv(data_cox$PFS_MONTHS, data_cox$PFS_EVENT)
+
+
+set.seed(100)
+
+B <- 500  
+alpha_val <- 1
+
+boot_selected <- matrix(0, nrow = B, ncol = ncol(X))
+colnames(boot_selected) <- colnames(X)
+
+for (b in 1:B) {
+  
+  idx <- sample(seq_len(nrow(X)), replace = TRUE) 
+  Xb <- X[idx, ]
+  Yb <- Y[idx]
+  
+  cvb <- cv.glmnet(Xb, Yb, family = "cox", alpha = alpha_val, nfolds = 10)
+  coef_b <- coef(cvb, s = "lambda.min")
+  
+  sel <- as.numeric(coef_b) != 0
+  boot_selected[b, sel] <- 1
+}
+
+# Selection frequency
+stability_freq <- colMeans(boot_selected)
+
+stability_table <- data.frame(
+  Variable = names(stability_freq),
+  Selection_Frequency = stability_freq) %>%
+  arrange(-(Selection_Frequency))
+
+stability_table$Type <- 'Gene'
+stability_table$sigs <- stability_table$Selection_Frequency>0.85
+
+selected_genes <- stability_table$Variable[stability_table$Selection_Frequency > 0.85]
+
+Figure_2A <- ggplot(stability_table, aes(x = reorder(Variable, Selection_Frequency), y = Selection_Frequency,fill =sigs)) +
+  geom_bar(stat = "identity",color='black',) +
+  geom_hline(yintercept = 0.85,linetype = 'dashed',colour = 'red',linewidth = 1.5)+
+  scale_fill_manual(values = c('gray','forestgreen'))+
+  theme_clean(base_size = 15) +
+  ylab("Selection frequency") +
+  xlab("Predictor") +
+  theme(legend.position = 'none',
+        axis.title = element_text(size = 15))
+
+Figure_2A
+```
+
+
+# Figure 2B
+```{r, Figure_2B, fig.width=12, fig.height=5}
+
+new_vars <- c("NCCN", "Age", "Radiotherapy", "Node", selected_genes)
+
+ML_formula <- as.formula(
+  paste("Surv(PFS_MONTHS, PFS_EVENT) ~", paste(new_vars, collapse = " + "))
+)
+
+Cox_selected_genes <- coxph(ML_formula, data = data_cox)
+
+
+Figure_2B <- forplo::forplo(Cox_selected_genes,
+                            em = 'HR',
+                            row.labels = c('Risk NCCN [High/Very High]',
+                                           'Age',
+                                           'Radiotherapy [Positive]',
+                                           'Node [Positive]',
+                                           'ZNF268',
+                                           'PPARGC1A',
+                                           'INHBA',
+                                           'CDKN1A'),
+                            prop = F,
+                            size = 4,
+                            ci.lwd = 3,
+                            col = 'royalblue4',
+                            insig.col = 'gray',
+                            left.align = T,
+                            margin.left = 13,
+                            title = 'TCGA cohort')
+  
+  
+
+
+f2b <- merge(as.data.frame(summary(coxph(ML_formula, data = data_cox))[["coefficients"]]),
+             as.data.frame(summary(coxph(ML_formula, data = data_cox))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+
+```
+  
+
+
+# Supplemental Figure 4
+```{r, Figure_S4, fig.width=15, fig.height=9}
+
+for(current_gene in selected_genes){
+
+  each_cut <- survminer::surv_cutpoint(
+    data = data_cox,
+    time = "PFS_MONTHS",
+    event = "PFS_EVENT",
+    variables = current_gene
+  )
+  
+  data_cox[[paste0(current_gene, ".binary")]] <- survminer::surv_categorize(each_cut)[[3]]
+ 
+}
+
+s4 <- data.frame()
+
+selected_genes.KM.list <- list()
+
+for(current_gene in selected_genes){
+  
+  to_check <- paste0(current_gene, ".binary")
+  data_cox[[to_check]] <- factor(data_cox[[to_check]], levels = c("low", "high"), labels = c('Low','High'))
+
+  fit <- survfit(as.formula(paste("Surv(PFS_MONTHS, PFS_EVENT) ~ ", to_check)),
+            data = data_cox)
+  
+  print(summary(coxph(as.formula(paste("Surv(PFS_MONTHS, PFS_EVENT) ~ ", to_check)),
+            data = data_cox)))
+  
+  temp_xlsx <- merge(as.data.frame(summary(coxph(as.formula(paste("Surv(PFS_MONTHS, PFS_EVENT) ~ ", to_check)),
+            data = data_cox))[["coefficients"]]),
+                     as.data.frame(summary(coxph(as.formula(paste("Surv(PFS_MONTHS, PFS_EVENT) ~ ", to_check)),
+            data = data_cox))[["conf.int"]]),
+                     by.x = "row.names",
+                     by.y = "row.names")
+  
+  s4 <- rbind(s4, temp_xlsx)
+  
+  selected_genes.KM.list[[to_check]] <- ggsurvplot(
+        fit, 
+        data = data_cox,
+        palette = c("forestgreen", "tomato2"), 
+        legend.labs = c("Low", "High"),
+        pval = TRUE,
+        conf.int = FALSE,
+        risk.table = TRUE,
+        title = current_gene,
+        legend = "none",
+        xlab = "Time (months)",
+        tables.theme = theme_cleantable(),
+        ggtheme = theme_pubclean() 
+        
+    )
+}
+  
+
+Figure_S4 <- arrange_ggsurvplots(selected_genes.KM.list, print = TRUE, 
+                    title = "Progression free survival", 
+                    ncol = 2, nrow = 2)
+
+
+
+
+```
+
+
+# Figure S6A
+```{r, Figure_S6A, fig.width=7, fig.height=9}
+
+#Expression data
+ZNF268_expression_all <- rbind(as.data.frame(t(TCGA_RNAseq_primaries["ZNF268", ])), as.data.frame(t(TCGA_RNAseq_normal["ZNF268", ]))) 
+
+
+ZNF268_expression_all <- ZNF268_expression_all %>%
+  dplyr::rename(ZNF268_exp = ZNF268)
+
+ZNF268_expression_all <- ZNF268_expression_all %>%
+  mutate(Type = case_when(
+    rownames(ZNF268_expression_all) %in% sampleIDs_normal ~ "Normal",
+    rownames(ZNF268_expression_all) %in% TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"] ~ "High/Very High-risk",
+    rownames(ZNF268_expression_all) %in% TCGA_data$sampleID[TCGA_data$NCCN == "Low/Inter"] ~ "Low/Inter-risk",
+    TRUE ~ NA 
+  ))
+
+
+Figure_S6A <- ggplot(ZNF268_expression_all, aes(x = reorder(Type, -ZNF268_exp), y = ZNF268_exp, fill = Type)) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("#EB9C08", "#2A6EBBFF", "grey")) +
+  stat_compare_means(comparisons = list(c('Normal','Low/Inter-risk'),
+                                        c('Normal','High/Very High-risk'),
+                                        c('Low/Inter-risk','High/Very High-risk')),
+                     label = 'p.signif',
+                     bracket.size = 0.5,
+                     size=8,
+                     label.y.npc = 0.1) +
+  theme_minimal() +
+  theme_base() +
+  theme(strip.text = element_text(face = 'bold',size = 17,color = "white"), strip.background = element_rect(fill = 'black'),
+        plot.title = element_text(face = "bold", size = 18), panel.background = element_rect(fill = "white"),
+        axis.title = element_text(size = 20),
+        legend.position = "none") +
+  labs(x = "",
+       y = "log2 (RSEM+1)",
+       title = "ZNF268 Gene Expression")
+
+Figure_S6A
+
+```
+
+
+# Supplemental Figure 7
+```{r, Figure_S7, fig.width=10, fig.height=5}
+
+
+ZNF268_expression_primaries <- as.data.frame(t(TCGA_RNAseq_primaries["ZNF268", ]))
+
+ZNF268_expression_primaries <- merge(ZNF268_expression_primaries, dplyr::select(TCGA_data, sampleID, NCCN, Age, Radiotherapy, Node, PFS_MONTHS, PFS_EVENT), by.x = "row.names", by.y = "sampleID")
+
+Cox_ZNF268_Interaction_TCGA <- coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268*NCCN+Age+Radiotherapy+Node, data = ZNF268_expression_primaries)
+
+gtsummary::tbl_regression(Cox_ZNF268_Interaction_TCGA, exp = TRUE)
+
+
+Figure_S7 <- forplo::forplo(Cox_ZNF268_Interaction_TCGA,
+                            em = 'HR',
+                            row.labels = c('ZNF268',
+                                           'Risk NCCN [High/Very High]',
+                                           'Age',
+                                           'Radiotherapy [Yes]',
+                                           'Node [Yes]',
+                                           'ZNF268 x Risk NCCN [High/Very High]'),
+                            prop = F,
+                            size = 4,
+                            ci.lwd = 3,
+                            left.bar = FALSE,
+                            col = 'royalblue4',
+                            insig.col = 'gray',
+                            left.align = T,
+                            margin.left = 14,
+                            title = 'TCGA cohort (Interaction)')
+
+
+
+
+s7 <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268*NCCN+Age+Radiotherapy+Node, data = ZNF268_expression_primaries))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268*NCCN+Age+Radiotherapy+Node, data = ZNF268_expression_primaries))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+
+```
+
+# Figure 2C and 2D
+```{r, Figure_2C_D, fig.width=8, fig.height=6}
+ZNF268_median <- median(ZNF268_expression_primaries$ZNF268)
+
+#Low/inter
+ZNF268_LowInter <- ZNF268_expression_primaries %>%
+  filter(NCCN == "Low/Inter") 
+
+
+ZNF268_LowInter$ZNF268_Binary <- ifelse(ZNF268_LowInter$ZNF268 > ZNF268_median, "High", "Low")
+ZNF268_LowInter_KM <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_LowInter)
+logrank_ZNF268_LowInter <- survdiff(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_LowInter)
+
+Figure_2C <- ggsurvplot(ZNF268_LowInter_KM,
+                        palette = c("darkblue", "lightblue"),
+                        legend.labs = c("High", "Low"),
+                        xlab = "Time (months)",
+                        legend.title = "ZNF268 exprs",
+                        title = "Low/Intermediate-risk tumors",
+                        risk.table = TRUE,
+                        pval = TRUE,
+                        data = ZNF268_LowInter)
+                             
+
+
+
+#High/veryHigh
+ZNF268_HighvHigh <- ZNF268_expression_primaries %>%
+  filter(NCCN == "High/veryHigh") 
+
+
+ZNF268_HighvHigh$ZNF268_Binary <- ifelse(ZNF268_HighvHigh$ZNF268 > ZNF268_median, "High", "Low")
+ZNF268_HighvHigh_KM <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_HighvHigh)
+logrank_ZNF268_HighvHigh <- survdiff(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_HighvHigh)
+
+Figure_2D <- ggsurvplot(ZNF268_HighvHigh_KM,
+                        palette = c("gold4", "gold2"),
+                        legend.labs = c("High", "Low"),
+                        xlab = "Time (months)",
+                        legend.title = "ZNF268 exprs",
+                        title = "High/Very High-risk tumors",
+                        risk.table = TRUE,
+                        pval = TRUE,
+                        data = ZNF268_HighvHigh)
+
+Figure_2C
+Figure_2D
+
+
+
+f2c <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_LowInter))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_LowInter))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+f2d <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_HighvHigh))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ZNF268_Binary, data = ZNF268_HighvHigh))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+```
+
+```{r, Define_ZNF268_subgroups}
+
+
+LowInter_lows <- ZNF268_LowInter$Row.names[ZNF268_LowInter$ZNF268_Binary == "Low"]
+LowInter_highs <- ZNF268_LowInter$Row.names[ZNF268_LowInter$ZNF268_Binary == "High"]
+
+
+
+TCGA_data <- TCGA_data %>%
+  mutate(ZNF268_groups = case_when(
+    sampleID %in% LowInter_lows ~ "Low/Inter_Low_ZNF268",
+    sampleID %in% LowInter_highs ~ "Low/Inter_High_ZNF268",
+    sampleID %in% ZNF268_HighvHigh$Row.names ~ "High",
+    TRUE ~ NA
+  ))
+
+```
+
+
+# Supplemental Figure S6B
+```{r, Figure_S6B,  fig.width=11, fig.height=7}
+purity.df <- fread(paste0(source_folder,"purity.txt"),data.table = F)
+
+purity.df.comp <- merge(data.frame(samples=colnames(TCGA_RNAseq_primaries)), purity.df[c('array','purity','ploidy')],by.x='samples',by.y='array',all.x=T)
+
+purity.df.comp$purity <- ifelse(is.na(purity.df.comp$purity),median(purity.df.comp$purity,na.rm = T),purity.df.comp$purity)
+
+purity.df.comp <-  purity.df.comp[match(colnames(TCGA_RNAseq_primaries),purity.df.comp$samples),]
+
+outlier.df <- c("TCGA-KK-A7AZ-01","TCGA-CH-5762-01","TCGA-CH-5794-01","TCGA-EJ-5512-01","TCGA-CH-5794-01")
+
+ZNF268_CNAs <- as.data.frame(t(TCGA_CNV_data_non_thresholded %>% filter(rownames(TCGA_CNV_data_non_thresholded) %in% "ZNF268")))
+ZNF268_CNAs <- merge(ZNF268_CNAs, 
+                     dplyr::select(TCGA_data, sampleID, NCCN, ZNF268_groups),
+                     by.x = "row.names",
+                     by.y = "sampleID")
+
+ZNF268_CNAs <- ZNF268_CNAs %>%
+    filter(!is.na(ZNF268_groups)) %>% 
+    dplyr::rename(ZNF268_CNA = ZNF268)
+
+purity.df.comp <- purity.df.comp[match(ZNF268_CNAs$Row.names, purity.df.comp$samples),]
+
+stopifnot(all(ZNF268_CNAs$Row.names == purity.df.comp$samples))
+
+ZNF268_CNAs$purity <- purity.df.comp$purity
+ZNF268_CNAs$ploidy <- purity.df.comp$ploidy
+
+ZNF268_CNAs <- ZNF268_CNAs %>% 
+    filter(!is.na(purity) & !is.na(ploidy)) %>% filter(Row.names%out%outlier.df)
+
+# adjusting for purity and ploidy
+fit_CNA <- lm(ZNF268_CNA ~ purity + ploidy, data = ZNF268_CNAs)
+
+ZNF268_CNAs$ZNF268_CNA_adjusted <- residuals(fit_CNA) + mean(ZNF268_CNAs$ZNF268_CNA)
+rownames(ZNF268_CNAs) <- ZNF268_CNAs$Row.names
+
+ZNF268_CNAs$ZNF268_groups <- factor(ZNF268_CNAs$ZNF268_groups, 
+                                    levels = c("Low/Inter_Low_ZNF268", "Low/Inter_High_ZNF268", "High"),
+                                    labels = c("Low/Inter-risk\n(Low ZNF268)", "Low/Inter-risk\n(High ZNF268)", "High/Very High-risk"))
+
+
+Figure_S6B <- ggplot(ZNF268_CNAs, aes(x = reorder(ZNF268_groups, ZNF268_CNA_adjusted), y = ZNF268_CNA_adjusted, fill = ZNF268_groups)) +
+  geom_boxplot() +
+  scale_fill_manual(values = c("lightblue", "darkblue", "#EB9C08")) +
+  stat_compare_means(comparisons = list(c("Low/Inter-risk\n(Low ZNF268)","Low/Inter-risk\n(High ZNF268)"),
+                                        c("Low/Inter-risk\n(Low ZNF268)","High/Very High-risk"),
+                                        c("Low/Inter-risk\n(High ZNF268)","High/Very High-risk")),
+                     label = 'p.signif',
+                     bracket.size = 0.5,
+                     size=5,
+                     label.y.npc = 0.1) +
+  theme_minimal() +
+  theme_base() +
+  theme(strip.text = element_text(face = 'bold',size = 14,color = "white"),strip.background = element_rect(fill = 'black'),
+        plot.title = element_text(face = "bold", size = 18),panel.background = element_rect(fill = "white"),
+        axis.title = element_text(size = 20),
+        legend.position = "bottom") +
+  labs(x = "Sample Type",
+       y = "Adjusted CNA",
+       fill = "ZNF268 groups",
+       title = "ZNF268 Copy Number Alterations")
+
+
+Figure_S6B
+
+
+```
+
+# Supplemental Figure S6C
+```{r, Figure_S6C, fig.width=10, fig.height=5}
+
+ZNF268_expression_all <- ZNF268_expression_all %>%
+  mutate(Type_ZNF268 = case_when(
+    rownames(ZNF268_expression_all) %in% sampleIDs_normal ~ "Normal",
+    rownames(ZNF268_expression_all) %in% TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"] ~ "High/Very High-risk",
+    rownames(ZNF268_expression_all) %in%  LowInter_lows ~ "Low/Inter-risk (Low ZNF268)",
+    rownames(ZNF268_expression_all) %in%  LowInter_highs ~ "Low/Inter-risk (High ZNF268)",
+    TRUE ~ NA 
+  )) 
+
+ZNF268_RNA_CNA <- merge(ZNF268_expression_all, dplyr::select(ZNF268_CNAs, ZNF268_CNA_adjusted), by = "row.names")
+
+
+
+
+
+Figure_S6C <- ggplot(subset(ZNF268_RNA_CNA, Type == "Low/Inter-risk", ), aes(x = ZNF268_exp, y = ZNF268_CNA_adjusted, color = Type_ZNF268))+
+  geom_jitter() +
+  scale_color_manual(values = c( "darkblue", "lightblue"), "ZNF268 groups") +
+  facet_wrap(~Type_ZNF268, scales = "free", ncol = 2, nrow = 1, strip.position = 'top') +
+  theme_minimal() +
+  stat_cor(method = "pearson") +
+  geom_smooth(method = "lm", colour = "red", se = F) +
+  labs(x = "ZNF268 expression",
+       y = "ZNF268 adjusted CNA") +
+  theme_base(base_size = 20) +
+    theme(strip.text = element_text(face = 'bold',size = 20,color = "white"),strip.background = element_rect(fill = 'black'),
+          plot.title = element_text(face = "bold", size = 18),
+          axis.title = element_text(size = 12,face = 'bold'),panel.background = element_rect(fill = "white"),
+          legend.position = "bottom")
+
+
+Figure_S6C
+
+```
+
+
+# Supplemental Figure 8A, 8C, 8E
+```{r, Figure_S8A_S8C_S8E, fig.width=8, fig.height=7}
+
+ZNF268_cgs <- TCGA_methylation_coordinates[TCGA_methylation_coordinates$V2 %like% 'ZNF268',]$V1
+
+ZNF268_methylation_all <- rbind(as.data.frame(t(TCGA_methylation_primaries[ZNF268_cgs, ])), 
+                                as.data.frame(t(TCGA_methylation_normal[ZNF268_cgs, ])))
+
+ZNF268_methylation_all <- ZNF268_methylation_all %>%
+  mutate(
+    Row.names = rownames(.),
+    Type_ZNF268 = case_when(
+      Row.names %in% sampleIDs_normal ~ "Normal",
+      Row.names %in% TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"] ~ "High/Very High-risk",
+      Row.names %in% LowInter_lows ~ "Low/Inter-risk (Low ZNF268)",
+      Row.names %in% LowInter_highs ~ "Low/Inter-risk (High ZNF268)",
+      TRUE ~ NA
+    ),
+    Type = case_when(
+      Row.names %in% sampleIDs_normal ~ "Normal",
+      Row.names %in% TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"] ~ "High/Very High-risk",
+      Row.names %in% TCGA_data$sampleID[TCGA_data$NCCN == "Low/Inter"] ~ "Low/Inter-risk",
+      TRUE ~ NA
+    )
+  )
+
+ZNF268_meth_long <- pivot_longer(ZNF268_methylation_all, cols = all_of(ZNF268_cgs), 
+                                 names_to = "Probe", values_to = "CpG_Value")
+
+purity_match <- purity.df.comp[match(ZNF268_meth_long$Row.names, purity.df.comp$samples), ]
+ZNF268_meth_long$purity <- purity_match$purity
+ZNF268_meth_long$ploidy <- purity_match$ploidy
+
+ZNF268_meth_long$purity <- ifelse(ZNF268_meth_long$Type == "Normal", 0, ZNF268_meth_long$purity)
+ZNF268_meth_long$ploidy <- ifelse(ZNF268_meth_long$Type == "Normal", 2, ZNF268_meth_long$ploidy)
+
+ZNF268_meth_long <- ZNF268_meth_long %>% filter(!is.na(purity) & !is.na(ploidy)) %>% filter(Row.names%out%outlier.df)
+
+ZNF268_meth_long <- ZNF268_meth_long %>%
+  group_by(Probe) %>%
+  mutate(
+    CpG_Value_Adj = residuals(lm(CpG_Value ~ purity + ploidy)) + mean(CpG_Value, na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+ZNF268_meth_filtered <- ZNF268_meth_long %>%
+  filter(Type == "Low/Inter-risk") %>%
+  filter(Probe %in% c("cg02461665", "cg21808250", "cg24464813"))
+
+create_meth_boxplot <- function(probe_id, title_text) {
+  plot_data <- subset(ZNF268_meth_filtered, Probe == probe_id)
+  
+  ggplot(plot_data, aes(x = reorder(Type_ZNF268, -CpG_Value_Adj), y = CpG_Value_Adj, fill = Type_ZNF268)) +
+    geom_boxplot(alpha = 1) +
+    scale_fill_manual(values = c("Low/Inter-risk (High ZNF268)" = "darkblue", 
+                                 "Low/Inter-risk (Low ZNF268)" = "lightblue"), name = "ZNF268 groups") +
+    stat_compare_means(comparisons = list(c('Low/Inter-risk (Low ZNF268)', 'Low/Inter-risk (High ZNF268)')),
+                       label = 'p.signif',
+                       bracket.size = 0.5,
+                       size = 5) +
+    theme_base(base_size = 20) +
+
+    theme(plot.title = element_text(face = "bold", size = 16, hjust = 0.5),strip.text = element_text(face = 'bold',size = 20,color = "white"),strip.background = element_rect(fill = 'black'),
+          axis.title = element_text(size = 14),panel.background = element_rect(fill = "white"),
+          legend.position = "none") +
+    labs(x = "Sample Type",
+         y = "Adjusted methylation (Beta)",
+         title = title_text)
+}
+
+Figure_S8A  <- create_meth_boxplot("cg24464813", "Methylation of Probe cg24464813")
+Figure_S8C <- create_meth_boxplot("cg21808250", "Methylation of Probe cg21808250")
+Figure_S8E <- create_meth_boxplot("cg02461665", "Methylation of Probe cg02461665")
+
+print(Figure_S8A)
+print(Figure_S8C)
+print(Figure_S8E)
+
+```
+
+# Supplemental Figure 8B, 8D, 8F
+```{r, Figure_S8B_S8D_S8F, fig.width=15, fig.height=7}
+ZNF268_expression_all$sampleID <- rownames(ZNF268_expression_all)
+
+adjusted_expression_map <- ZNF268_expression_all %>% 
+  filter(Type %out% 'Normal') %>%
+  dplyr::select(sampleID, ZNF268_exp = ZNF268_exp)
+
+ZNF268_meth_filtered <- ZNF268_meth_filtered %>%
+  left_join(adjusted_expression_map, by = c("Row.names" = "sampleID")) %>%
+  filter(!is.na(ZNF268_exp)) 
+
+create_correlation_scatter <- function(probe_id, y_label_text) {
+  plot_data <- subset(ZNF268_meth_filtered, Probe == probe_id)
+  
+  ggplot(plot_data, aes(x = ZNF268_exp, y = CpG_Value_Adj, color = Type_ZNF268)) +
+    geom_point(alpha = 0.6, size = 2) + 
+    scale_color_manual(values = c("Low/Inter-risk (High ZNF268)" = "darkblue", 
+                                  "Low/Inter-risk (Low ZNF268)" = "lightblue"), name = "ZNF268 groups") +
+    facet_wrap(~Type_ZNF268, scales = "free", ncol = 2, nrow = 1, strip.position = 'top') +
+    theme_minimal() +
+    theme_base(base_size = 20) +
+    stat_cor(method = "pearson", label.x.npc = "center", size = 5, color = "black") + 
+    geom_smooth(method = "lm", colour = "red", se = FALSE, lwd = 1) + 
+    labs(x = "ZNF268 Expression",
+         y = paste(y_label_text)) +
+    theme(strip.text = element_text(face = 'bold', size = 12, color = "white"),
+          strip.background = element_rect(fill = 'black'),
+          plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+          axis.title = element_text(size = 11, face = 'bold'),
+          panel.background = element_rect(fill = "white"),
+          legend.position = "none") 
+}
+
+Figure_2H  <- create_correlation_scatter("cg24464813", "cg24464813")
+Figure_S5D <- create_correlation_scatter("cg21808250", "cg21808250")
+Figure_S5F <- create_correlation_scatter("cg02461665", "cg02461665")
+
+Figure_2H
+Figure_S5D
+Figure_S5F
+
+```
+
+#Figure 2E
+```{r, Figure_2E, fig.width = 20, fig.height = 20}
+
+chr  <- "chr12"
+from <- 133757600
+to   <- 133758500
+sig.subset.methyl.cpg.ZNF268 <- ZNF268_methylation_all[c('Row.names','cg24464813','cg21808250','cg02461665','Type_ZNF268')]
+
+# Liftover DNase1
+DNASE1.GR.hg19 <- unlist(liftOver(DNASE1.GR, chain))
+methyl.df <- na.omit(sig.subset.methyl.cpg.ZNF268)
+
+methyl.df.low <- methyl.df[methyl.df$Type_ZNF268%in%c('Low/Inter-risk (Low ZNF268)'),]
+methyl.df.high <- methyl.df[methyl.df$Type_ZNF268%in%c('Low/Inter-risk (High ZNF268)'),]
+
+methyl.df.low <- methyl.df.low[methyl.df.low$Row.names%out%outlier.df,]
+methyl.df.high <- methyl.df.high[methyl.df.high$Row.names%out%outlier.df,]
+
+beta_values <- data.frame(
+  CpG  = c("cg02461665",  "cg24464813",  "cg21808250"),
+  pos  = c(133758089,     133758301,     133757947),
+  LR.L = c(signif(median(methyl.df.low$cg02461665),digits = 5),
+            signif(median(methyl.df.low$cg24464813),digits = 5),
+            signif(median(methyl.df.low$cg21808250),digits = 5)),
+  LR.H = c(signif(median(methyl.df.high$cg02461665),digits = 5),
+            signif(median(methyl.df.high$cg24464813),digits = 5),
+            signif(median(methyl.df.high$cg21808250),digits = 5))
+)
+
+# TRACK 1 — Ideogram
+track_ideo <- IdeogramTrack(
+  genome     = "hg19",
+  chromosome = chr,
+  fontsize   = 20,
+  fontface   = "bold",
+  fontcolor  = "black"
+)
+
+# TRACK 2 — Genome axis
+track_axis <- GenomeAxisTrack(
+  fontsize  = 12,
+  fontface  = "bold",
+  fontcolor = "black",
+  col       = "black",
+  labelPos  = "above",
+  add53     = TRUE,
+  add35     = TRUE
+)
+
+znf268_raw <- getBM(
+  attributes = c("chromosome_name",
+                 "exon_chrom_start",
+                 "exon_chrom_end",
+                 "strand",
+                 "ensembl_transcript_id"),
+  filters    = "external_gene_name",
+  values     = "ZNF268",
+  mart       = mart)
+
+chromosomes <- paste0("chr", gsub("^chr", "", znf268_raw$chromosome_name))
+strand_char <- ifelse(znf268_raw$strand == 1, "+", 
+                      ifelse(znf268_raw$strand == -1, "-", "*"))
+znf268_gr <- GRanges(
+  seqnames = chromosomes,
+  ranges = IRanges(start = znf268_raw$exon_chrom_start, 
+                   end = znf268_raw$exon_chrom_end),
+  strand = strand_char,
+  transcript_id = znf268_raw$ensembl_transcript_id 
+)
+target_region <- GRanges(
+  seqnames = chr,
+  ranges = IRanges(start = from, end = to)
+)
+znf268_raw <- as.data.frame(unlist(subsetByOverlaps(liftOver(znf268_gr,chain), target_region)))
+
+znf268_tss <- getBM(
+  attributes = c("chromosome_name",
+                 "transcript_start",
+                 "transcript_end",
+                 "strand",
+                 "external_gene_name",
+                 "ensembl_transcript_id"),
+  filters    = "external_gene_name",
+  values     = "ZNF268",
+  mart       = mart
+)
+
+chromosomes <- paste0("chr", gsub("^chr", "", znf268_tss$chromosome_name))
+strand_char <- ifelse(znf268_tss$strand == 1, "+", 
+                      ifelse(znf268_tss$strand == -1, "-", "*"))
+znf268_tss.gr <- GRanges(
+  seqnames = chromosomes,
+  ranges = IRanges(start = znf268_tss$transcript_start, 
+                   end = znf268_tss$transcript_end),
+  strand = strand_char,
+  transcript_id = znf268_tss$ensembl_transcript_id 
+)
+znf268_tss <- as.data.frame(unlist(subsetByOverlaps(liftOver(znf268_tss.gr,chain), target_region)))
+
+znf268_tss$tss <- ifelse(znf268_tss$strand == "+",
+                         znf268_tss$start,
+                         znf268_tss$end)
+
+
+znf268_tss <- znf268_tss[!duplicated(znf268_tss$tss), ]
+
+znf268_tss <- znf268_tss[which.max(
+  abs(znf268_tss$end - znf268_tss$start)
+), ]
+
+# TRACK 3 — ZNF268 exons + TSS merged
+
+exon_df <- data.frame(
+  start   = znf268_raw$start,
+  end     = znf268_raw$end,
+  strand  = znf268_raw$strand,
+  id      = znf268_raw$transcript_id,
+  feature = "exon"
+)
+
+# TSS
+tss_df <- data.frame(
+  start   = znf268_tss$tss,
+  end     = znf268_tss$tss + 1,
+  strand  = znf268_tss$strand,
+  id      = rep("TSS", nrow(znf268_tss)),
+  feature = "TSS"
+)
+
+# Combine
+
+combined_df <- rbind(exon_df, tss_df)
+combined_df$length <- combined_df$end-combined_df$start
+combined_df <- combined_df[order(combined_df$length,decreasing = T),]
+combined_df$id <- as.factor(combined_df$id)
+combined_df$chr <- 'chr12'
+
+
+track_genes <- AnnotationTrack(
+  start             = combined_df$start,
+  end               = combined_df$end,
+  strand            = combined_df$strand,
+  id                = combined_df$id,
+  feature           = combined_df$feature,
+  chromosome        = combined_df$chr,
+  genome            = "hg19",
+  name              = "ZNF268",
+  stacking          = "pack",
+  showFeatureId     = TRUE,
+  fontcolor.feature = "black",
+  cex          = 0.5,
+  just.group        = "left",
+  exon              = "pink2",col='black',
+  TSS               = "green",
+  shape             = "box"          # exons = box
+)
+
+
+
+track_genes <- AnnotationTrack(
+  start             = as.numeric(combined_df$start),
+  end               = as.numeric(combined_df$end),
+  strand            = as.character(combined_df$strand),
+  id                = as.character(combined_df$id),
+  feature           = combined_df$feature,
+  chromosome        = combined_df$chr,
+  genome            = "hg19",
+  name              = "ZNF268",
+  stacking          = "pack",
+  showFeatureId     = TRUE,
+  fontcolor.feature = "black",
+  cex          = 0.5,
+  just.group        = "left",
+  exon              = "pink2",col='black',
+  TSS               = "green",
+  shape             = "box"          # exons = box
+)
+
+
+# TRACK 4 — DNase I hypersensitivity
+
+dnase_sub <- subsetByOverlaps(
+  DNASE1.GR.hg19,
+  GRanges(chr, IRanges(from, to))
+)
+dnase_df <- as.data.frame(dnase_sub)
+
+track_dnase <- DataTrack(
+  start      = dnase_df$start,
+  end        = dnase_df$end,
+  data       = matrix(dnase_df$mean_signal, nrow = 1),
+  chromosome = chr,col.histogram='purple4',fill.histogram = "purple4",
+  genome     = "hg19",
+  name       = "DNase I",
+  type       = "histogram",
+  col        = "black",lwd=1,
+  ylim       = c(0, max(dnase_df$mean_signal, na.rm = TRUE))
+)
+
+
+# TRACK 5 — CpG island
+track_cpgi <- AnnotationTrack(
+  start      = 133757946,
+  end        = 133758188,
+  chromosome = chr,
+  genome     = "hg19",
+  name       = "CpGi",
+  fill       = "tomato1",
+  col        = NA,
+  shape      = "box",
+  stacking   = "pack"
+)
+
+# TRACK 6 — Normal epithelium ATAC (bigwig)
+
+bw_gr  <- import(bw_file, which = GRanges(chr, IRanges(from, to)))
+bw_df  <- as.data.frame(bw_gr)
+
+track_signal <- DataTrack(
+  start         = bw_df$start,
+  end           = bw_df$end,
+  data          = matrix(bw_df$score, nrow = 1),
+  chromosome    = chr,
+  genome        = "hg19",
+  name          = "Normal\nprostate\nepithelium",
+  type          = "polygon",
+  col           = "darkgreen",
+  fill.mountain = c("green3", "green3"),
+)
+
+
+# TRACK 7 — CpG probe marks
+
+track_cpg_pos <- AnnotationTrack(
+    start             = beta_values$pos,
+    end               = beta_values$pos + 1,
+    id                = beta_values$CpG,
+    chromosome        = chr,
+    genome            = "hg19",
+    name              = "Probes",
+    fill              = "#d62728",
+    col               = "#d62728",
+    shape             = "box",labelPos='bottom',
+    stacking          = "dense",
+    fontsize          = 12,fontface='bold',
+    showFeatureId     = FALSE,
+    fontcolor.feature = "black"
+)
+
+# TRACK 8 — Beta - Low/Inter ZNF268-Low
+
+beta_track.Low <- DataTrack(
+    genome     = "hg19",
+    start      = beta_values$pos,
+    end        = beta_values$pos + 1,
+    chromosome = chr,
+    data       =matrix(
+        c(methyl.df.low$cg02461665,methyl.df.low$cg24464813,methyl.df.low$cg21808250)*100,nrow=nrow(methyl.df.low),byrow=T),
+    groups   = as.factor(rep("LR Low",nrow(methyl.df.low))),
+    name     = "Beta\nLow/Inter-risk\n(Low ZNF268)",
+    type     = c("p"),
+    col      = c("#4E79A7"),
+    pch      = 19,
+    cex      = 2,
+    lwd      = 10,fontsize=20,fontcolor='black',
+    alpha    = 1,
+    ylim     = c(0, 7),
+    yTicksAt = c(0, 2, 5),
+    legend   = F
+)
+
+# TRACK 9 — Beta - Low/Inter ZNF268-Low
+
+beta_track.High <- DataTrack(
+    genome     = "hg19",
+    start      = beta_values$pos,
+    end        = beta_values$pos + 1,
+    chromosome = chr,
+    data       =matrix(
+        c(methyl.df.high$cg02461665,methyl.df.high$cg24464813,methyl.df.high$cg21808250)*100,nrow=nrow(methyl.df.high),byrow=T),
+    groups   = as.factor(rep("LR High",nrow(methyl.df.high))),
+    name     = "Beta\nLow/Inter-risk\n(High ZNF268)",
+    type     = c("p"),
+    col      = c("royalblue"),
+    pch      = 19,
+    cex      = 2,
+    lwd      = 6,fontsize=20,fontcolor='black',
+    alpha    = 1,
+    ylim     = c(0, 7),
+    yTicksAt = c(0, 2, 5),
+    legend   = F
+)
+    
+
+plotTracks(
+    list(
+        track_ideo,
+        track_axis,
+        track_genes,
+        track_dnase,
+        track_signal,
+        track_cpgi,
+        track_cpg_pos,
+        beta_track.Low,
+        beta_track.High
+    ),
+    chromosome       = chr,
+    from             = from,
+    to               = to,
+    sizes            = c(0.2, 0.3, 0.8, 0.2, 0.5, 0.2, 0.1, 0.5,0.5),
+    background.title = "white",
+    col.title        = "black",
+    col.axis         = "black",
+    fontsize         = 12,        
+    cex.title        = 1,      
+    title.width      = 1
+)
+```
+
+# Low/Inter-risk (High ZNF268) and Low/Inter-risk (Low ZNF268), Comparison 1
+```{r}
+set.seed(100)
+
+TCGA_counts_temp <- TCGA.count.data %>%
+  dplyr::select(any_of(TCGA_data$sampleID[TCGA_data$NCCN == "Low/Inter"])) 
+
+
+TCGA_deseq_coldata <- TCGA_data %>%
+  filter(sampleID %in% colnames(TCGA_counts_temp)) %>% 
+  dplyr::select(sampleID, ZNF268_groups)
+
+TCGA_deseq_coldata$ZNF268_groups <- as.factor(TCGA_deseq_coldata$ZNF268_groups)
+TCGA_deseq_coldata$ZNF268_groups <- relevel(TCGA_deseq_coldata$ZNF268_groups, 
+                                            ref = "Low/Inter_High_ZNF268")
+
+
+TCGA_deseq_coldata <- na.omit(TCGA_deseq_coldata) 
+
+
+dds <- DESeq2::DESeqDataSetFromMatrix(countData = TCGA_counts_temp,
+                              colData = TCGA_deseq_coldata,
+                              design = ~ ZNF268_groups  )
+
+
+keep <- rowSums(counts(dds)) >= 10
+dds <- dds[keep, ]
+
+
+dds_computed <- DESeq2::DESeq(dds)
+
+# Process results
+TCGA_DEA_LowInter_ZNF268groups_results <- DESeq2::results(dds_computed)
+
+res <- DESeq2::lfcShrink(dds_computed, coef = 2, res = TCGA_DEA_LowInter_ZNF268groups_results)
+res <- res[order(-abs(res$log2FoldChange), res$padj), ]
+res <- na.omit(res)
+
+res_sig <- res[!is.na(res$padj) & res$padj < 0.05, ]
+
+
+res_df <- as.data.frame(res) 
+
+res_df$log10p  <- -log10(res_df$padj)
+
+res_df$Status = ifelse(res_df$log10p > 2 & res_df$log2FoldChange >= 1,'Up-reg in Low/Inter-risk (Low ZNF268)',
+                         ifelse(res_df$log10p > 2 & res_df$log2FoldChange <= -1,'Up-reg in Low/Inter-risk (High ZNF268)',
+                                'Stable'))
+
+id_labels <- which(res_df$log10p > 2 & abs(res_df$log2FoldChange) >= 1)
+
+
+res_df$names <- NA;res_df[id_labels,]$names <- rownames(res_df[id_labels,])
+res_df <- tibble::add_column(Genes=rownames(res_df), .data= res_df,.before = 'baseMean')
+
+
+
+gene_ranks <- sign(res$log2FoldChange) * -log10(res$pvalue)
+names(gene_ranks) <- rownames(res)
+gene_ranks <- sort(gene_ranks, decreasing = TRUE)
+
+fgsea_TCGA_ZNF268_groups <- fgsea(pathways = Hallmark_list, 
+                   stats = gene_ranks,
+                   minSize = 15,
+                   maxSize = 500,
+                   nperm = 5000)
+
+
+res_fgsea <- fgsea_TCGA_ZNF268_groups[order(fgsea_TCGA_ZNF268_groups$pval), ]
+
+
+topPathways_TCGA_ZNF268_groups <- res_fgsea %>%
+  filter(padj <= 0.05)
+
+
+```
+
+
+
+# High/Very High-risk and Low/Inter-risk (High ZNF268), Comparison 2
+```{r}
+set.seed(100)
+
+TCGA_counts_temp <- TCGA.count.data %>%
+  dplyr::select(any_of(c(TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"], LowInter_highs))) 
+
+
+TCGA_deseq_coldata <- TCGA_data %>%
+  filter(sampleID %in% colnames(TCGA_counts_temp)) %>% 
+  dplyr::select(sampleID, NCCN)
+
+TCGA_deseq_coldata$NCCN <- as.factor(TCGA_deseq_coldata$NCCN)
+TCGA_deseq_coldata$NCCN <- relevel(TCGA_deseq_coldata$NCCN, 
+                                            ref = "Low/Inter")
+
+
+TCGA_deseq_coldata <- na.omit(TCGA_deseq_coldata) 
+
+
+dds <- DESeq2::DESeqDataSetFromMatrix(countData = TCGA_counts_temp,
+                              colData = TCGA_deseq_coldata,
+                              design = ~ NCCN  )
+
+
+keep <- rowSums(counts(dds)) >= 10
+dds <- dds[keep, ]
+
+
+dds_computed <- DESeq2::DESeq(dds)
+
+# Process results
+TCGA_DEA_ZNF268High_HighNCCN_results <- DESeq2::results(dds_computed)
+
+res <- DESeq2::lfcShrink(dds_computed, coef = 2, res = TCGA_DEA_ZNF268High_HighNCCN_results)
+res <- res[order(-abs(res$log2FoldChange), res$padj), ]
+res <- na.omit(res)
+
+res_sig <- res[!is.na(res$padj) & res$padj < 0.05, ]
+
+
+res_df <- as.data.frame(res) 
+
+res_df$log10p  <- -log10(res_df$padj)
+
+res_df$Status = ifelse(res_df$log10p > 2 & res_df$log2FoldChange >= 1,'Up-reg in High/Very High-risk',
+                         ifelse(res_df$log10p > 2 & res_df$log2FoldChange <= -1,'Up-reg in Low/Inter-risk (High ZNF268)',
+                                'Stable'))
+
+id_labels <- which(res_df$log10p > 2 & abs(res_df$log2FoldChange) >= 1)
+
+
+res_df$names <- NA;res_df[id_labels,]$names <- rownames(res_df[id_labels,])
+res_df <- tibble::add_column(Genes=rownames(res_df), .data= res_df,.before = 'baseMean')
+
+
+
+gene_ranks <- sign(res$log2FoldChange) * -log10(res$pvalue)
+names(gene_ranks) <- rownames(res)
+gene_ranks <- sort(gene_ranks, decreasing = TRUE)
+
+fgsea_TCGA_ZNF268_high_HighNCCN <- fgsea(pathways = Hallmark_list, 
+                   stats = gene_ranks,
+                   minSize = 15,
+                   maxSize = 500,
+                   nperm = 5000)
+
+
+res_fgsea <- fgsea_TCGA_ZNF268_high_HighNCCN[order(fgsea_TCGA_ZNF268_high_HighNCCN$pval), ]
+
+
+topPathways_TCGA_ZNF268_high_HighNCCN <- res_fgsea %>%
+  filter(padj <= 0.05)
+
+
+```
+
+
+# High/Very High-risk and Low/Inter-risk (Low ZNF268), Comparison 3
+```{r}
+set.seed(100)
+
+TCGA_counts_temp <- TCGA.count.data %>%
+  dplyr::select(any_of(c(TCGA_data$sampleID[TCGA_data$NCCN == "High/veryHigh"], LowInter_lows))) 
+
+
+TCGA_deseq_coldata <- TCGA_data %>%
+  filter(sampleID %in% colnames(TCGA_counts_temp)) %>% 
+  dplyr::select(sampleID, NCCN)
+
+TCGA_deseq_coldata$NCCN <- as.factor(TCGA_deseq_coldata$NCCN)
+TCGA_deseq_coldata$NCCN <- relevel(TCGA_deseq_coldata$NCCN, 
+                                            ref = "Low/Inter")
+
+
+TCGA_deseq_coldata <- na.omit(TCGA_deseq_coldata) 
+
+
+dds <- DESeq2::DESeqDataSetFromMatrix(countData = TCGA_counts_temp,
+                              colData = TCGA_deseq_coldata,
+                              design = ~ NCCN  )
+
+
+keep <- rowSums(counts(dds)) >= 10
+dds <- dds[keep, ]
+
+
+dds_computed <- DESeq2::DESeq(dds)
+
+# Process results
+TCGA_DEA_ZNF268Low_HighNCCN_results <- DESeq2::results(dds_computed)
+
+res <- DESeq2::lfcShrink(dds_computed, coef = 2, res = TCGA_DEA_ZNF268Low_HighNCCN_results)
+res <- res[order(-abs(res$log2FoldChange), res$padj), ]
+res <- na.omit(res)
+
+res_sig <- res[!is.na(res$padj) & res$padj < 0.05, ]
+
+
+res_df <- as.data.frame(res) 
+
+res_df$log10p  <- -log10(res_df$padj)
+
+res_df$Status = ifelse(res_df$log10p > 2 & res_df$log2FoldChange >= 1,'Up-reg in High/Very High-risk',
+                         ifelse(res_df$log10p > 2 & res_df$log2FoldChange <= -1,'Up-reg in Low/Inter-risk (Low ZNF268)',
+                                'Stable'))
+
+id_labels <- which(res_df$log10p > 2 & abs(res_df$log2FoldChange) >= 1)
+
+
+res_df$names <- NA;res_df[id_labels,]$names <- rownames(res_df[id_labels,])
+res_df <- tibble::add_column(Genes=rownames(res_df), .data= res_df,.before = 'baseMean')
+
+
+gene_ranks <- sign(res$log2FoldChange) * -log10(res$pvalue)
+names(gene_ranks) <- rownames(res)
+gene_ranks <- sort(gene_ranks, decreasing = TRUE)
+
+fgsea_TCGA_ZNF268_low_HighNCCN <- fgsea(pathways = Hallmark_list, 
+                   stats = gene_ranks,
+                   minSize = 15,
+                   maxSize = 500,
+                   nperm = 5000)
+
+
+res_fgsea <- fgsea_TCGA_ZNF268_low_HighNCCN[order(fgsea_TCGA_ZNF268_low_HighNCCN$pval), ]
+
+
+topPathways_TCGA_ZNF268_low_HighNCCN <- res_fgsea %>%
+  filter(padj <= 0.05)
+
+
+```
+
+
+# Figure 2F
+```{r, Figure_2F, warning=FALSE, fig.width=6, fig.height=8}
+
+ZNF_high_vs_low <- topPathways_TCGA_ZNF268_groups %>%
+  dplyr::select(pathway, NES) %>%
+  dplyr::rename("Comparison 1" = NES) 
+
+
+NCCN_High_vs_ZNF268_High <- topPathways_TCGA_ZNF268_high_HighNCCN %>%
+  dplyr::select(pathway, NES) %>%
+  dplyr::rename("Comparison 2" = NES) 
+
+
+NCCN_High_vs_ZNF268_Low <- topPathways_TCGA_ZNF268_low_HighNCCN %>%
+  dplyr::select(pathway, NES) %>%
+  dplyr::rename("Comparison 3" = NES) 
+ 
+
+
+topPathways_TCGA <- full_join(ZNF_high_vs_low, NCCN_High_vs_ZNF268_High, by = "pathway")
+topPathways_TCGA <- full_join(topPathways_TCGA, NCCN_High_vs_ZNF268_Low, by = "pathway")
+
+topPathways_TCGA$pathway <- gsub("HALLMARK_", "", topPathways_TCGA$pathway)
+topPathways_TCGA$pathway <- gsub("_", " ", topPathways_TCGA$pathway)
+
+topPathways_TCGA <- topPathways_TCGA %>%
+  column_to_rownames(var = "pathway")
+
+
+
+topPathways_TCGA <- as.matrix(topPathways_TCGA)
+
+
+topPathways_TCGA[is.na(topPathways_TCGA)] <- 0
+
+Figure_2F <- Heatmap(as.matrix(topPathways_TCGA),
+        col = circlize::colorRamp2(c(-2.9, -2, -1, 0, 1, 2, 2.9), c("blue4", "blue2","lightblue", "white", "brown1", "brown3", "brown4")),
+        row_names_side = c("left"),
+        row_dend_side = c("right"),
+        border = "black",
+        rect_gp = gpar(col = "black", lwd = 1),
+        heatmap_legend_param = list(direction='vertical',
+                                    title='NES',
+                                    legend_height = unit(3, "cm"),
+                                    title_gp = gpar(fontsize = 16),
+                                    labels_gp = gpar(fontsize = 10)),
+        width = unit(1.5, "cm"),
+        cluster_columns = FALSE)
+
+
+Figure_2F
+
+```
+
+
+##################################################################
+### Maftools, Gene expression correlation and Drug sensitivity ###
+##################################################################
+
+```{r, Prepare_maf_data}
+
+TCGA_MAF@clinical.data <- merge(TCGA_MAF@clinical.data[,c("Tumor_Sample_Barcode_min","Tumor_Sample_Barcode")],
+                                TCGA_data,
+                                by.x='Tumor_Sample_Barcode_min',
+                                by.y='PATIENT_ID',
+                                sort=F, 
+                                all.x =T)
+
+maf_clinical_df <- as.data.frame(TCGA_MAF@clinical.data)
+
+# Remove metastatic patient
+index_double_maf <- which(duplicated(maf_clinical_df$Tumor_Sample_Barcode_min))
+id_double_maf <- maf_clinical_df[index_double_maf, ]$Tumor_Sample_Barcode_min
+
+double_maf_patient <- maf_clinical_df %>%
+  filter(Tumor_Sample_Barcode_min == id_double_maf)
+
+TCGA_MAF_cleaned <- subsetMaf(TCGA_MAF, query = "Tumor_Sample_Barcode != 'TCGA-V1-A9O5-06A-11D-A41K-08'")
+
+# Subset ZNF268 groups
+TCGA_MAF_low_ZNFhigh <- subsetMaf(TCGA_MAF_cleaned, clinQuery = "ZNF268_groups == 'Low/Inter_High_ZNF268'") 
+TCGA_MAF_low_ZNFhigh <- filterMaf(maf = TCGA_MAF_low_ZNFhigh, genes = c("TTN", "MUC16"))
+
+
+TCGA_MAF_low_ZNFlow <- subsetMaf(TCGA_MAF_cleaned, clinQuery = "ZNF268_groups == 'Low/Inter_Low_ZNF268'")
+TCGA_MAF_low_ZNFlow <- filterMaf(maf = TCGA_MAF_low_ZNFlow, genes = c("TTN", "MUC16", "SYNE1", "MACF1"))
+
+
+
+
+
+```
+
+
+
+
+# Figure 3A
+```{r, Figure_3A, fig.width=15, fig.height=8}
+
+comparison <- mafCompare(m1 = TCGA_MAF_low_ZNFlow, m2 =TCGA_MAF_low_ZNFhigh) 
+
+diffs <- comparison$results
+samples_comp <- comparison$SampleSummary
+
+diffs$percent1 <- (diffs$M1/samples_comp$SampleSize[1]) * 100 
+diffs$percent2 <- (diffs$M2/samples_comp$SampleSize[2]) * 100
+
+diffs$dif <- diffs$percent1 - diffs$percent2
+
+diffs$absDif <- abs(diffs$dif)
+
+diffs <- diffs %>%
+  arrange(-(absDif)) 
+
+top_mafCompare_LowZNF_VS_HighZNF <- diffs %>%
+  filter(percent1 > 5 | percent2 > 5)
+
+
+Figure_3A <- coBarplot(m1=TCGA_MAF_low_ZNFlow, 
+          m2 = TCGA_MAF_low_ZNFhigh, 
+          m1Name = "Low/Inter-risk (Low ZNF268)", borderCol = 'black',
+          m2Name = "Low/Inter-risk (High ZNF268)", pctSize = 4,
+          genes = top_mafCompare_LowZNF_VS_HighZNF$Hugo_Symbol, 
+          yLims = c(20, 20), legendTxtSize = 2,axisSize = 2,
+          geneSize = 2,geneMar = 10,titleSize = 2,
+          orderBy = "m1")
+
+```
+
+
+# Figure 3B
+```{r, Figure_3B, fig.width=7, fig.heigth=10}
+set.seed(100)
+
+prad.tnm = trinucleotideMatrix(maf = TCGA_MAF_low_ZNFlow, 
+                               prefix = 'chr', 
+                               add = TRUE, 
+                               ref_genome = "BSgenome.Hsapiens.UCSC.hg19")
+
+prad.sig = estimateSignatures(mat = prad.tnm, 
+                              nTry = 10, 
+                              parallel = 10)
+
+plotCophenetic(res = prad.sig) 
+
+
+prad.sig = extractSignatures(mat = prad.tnm, n = 5)
+
+
+Figure_3B <- maftools::plotSignatures(nmfRes = prad.sig, 
+                                      title_size = 1.2, 
+                                      font_size = 1.2,
+                                      sig_db = "SBS")
+
+
+
+```
+
+
+# Figure 3C
+```{r, Figure_3C, warning=FALSE, fig.width=10, fig.height=10}
+
+oncodrive_high = oncodrive(maf = TCGA_MAF_low_ZNFhigh, minMut = 2, pvalMethod = 'combined')
+oncodrive_low = oncodrive(maf = TCGA_MAF_low_ZNFlow, minMut = 2, pvalMethod = 'combined')
+
+oncodrive_high$ZNF_groups <- 'Low/Inter-risk (High ZNF268)' 
+oncodrive_low$ZNF_groups <- 'Low/Inter-risk (Low ZNF268)'
+
+
+oncodrive_df <- rbind(oncodrive_high, oncodrive_low)
+oncodrive_df$ZNF_groups <- factor(oncodrive_df$ZNF_groups,levels = c('Low/Inter-risk (High ZNF268)','Low/Inter-risk (Low ZNF268)'))
+
+
+oncodrive_df <- oncodrive_df %>%
+  mutate(
+    negLogFDR = -log10(fdr),
+    signif = ifelse(fdr <= 0.05, "Significant", "Not Significant"),
+    gene_label = paste0(Hugo_Symbol," [", muts_in_clusters, "]"))
+
+
+Figure_3C <- ggplot(oncodrive_df, aes(x = fract_muts_in_clusters, y = negLogFDR)) +
+    geom_point(aes(size = clusters, color = signif), alpha = 0.8) +
+    geom_text_repel(aes(label = gene_label), size = 4, max.overlaps = 20, box.padding = 0.35) +
+    scale_color_manual(values = c("Significant" = "tomato2", "Not Significant" = "gray")) +
+    scale_size_continuous(range = c(3, 8)) +
+    facet_wrap(~ZNF_groups,ncol = 1)+
+    labs(title = "Genes with non-random distribution of somatic mutations",
+         subtitle = "in Low/Inter-risk (High ZNF268) vs. Low/Inter-risk (Low ZNF268)",
+         x = "Fraction of mutations in clusters",
+         y = "-log10(FDR)",
+         color = "FDR Significance",
+         size = "Number of Clusters") +
+    geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "tomato", size = 0.5)+
+    theme_base(base_size = 11) +
+    theme(strip.text = element_text(face = 'bold', size = 17, color = "white"),
+          strip.background = element_rect(fill = 'black'),
+        plot.title = element_text(face = "bold", size = 18),
+        panel.background = element_rect(fill = "white"),
+        axis.title = element_text(size = 15),
+        legend.position = "bottom")
+
+ 
+Figure_3C
+```
+
+
+# Figure 3D
+```{r, Figure_3D, warning = FALSE, fig.width=8, fig.height=7}
+
+
+genes_for_correlation <- c("ZNF268", "MLL4", top_mafCompare_LowZNF_VS_HighZNF$Hugo_Symbol) # MLL4 alias matched for KMT2D
+
+# Low ZNF268
+LowZNF_cor_data <- TCGA_HiSeqV2 %>%
+  filter(row.names(TCGA_HiSeqV2) %in% genes_for_correlation) %>% 
+  dplyr::select(any_of(c(LowInter_lows)))
+
+
+LowZNF_cor_data <- as.data.frame(t(LowZNF_cor_data))
+
+LowZNF_cor_data <- LowZNF_cor_data %>%
+  relocate("ZNF268") %>%
+  dplyr::rename(KMT2D = MLL4)
+
+
+LowZNF_cor <- cor_mat(LowZNF_cor_data)
+LowZNF_cor_pvals <- cor_get_pval(LowZNF_cor)
+
+
+
+LowZNF_cor_df <- LowZNF_cor %>%
+  cor_gather() %>% 
+  dplyr::rename(cor_Low = cor) %>%
+  dplyr::rename(p_Low = p) %>%
+  filter(var1 == "ZNF268") 
+  
+
+LowZNF_cor_df$Gene_comb <- paste0(LowZNF_cor_df$var1, sep = "_", LowZNF_cor_df$var2 )
+  
+
+
+
+
+# High ZNF268
+HighZNF_cor_data <- TCGA_HiSeqV2 %>%
+  filter(row.names(TCGA_HiSeqV2) %in% genes_for_correlation) %>% 
+  dplyr::select(any_of(c(LowInter_highs)))
+
+
+HighZNF_cor_data <- as.data.frame(t(HighZNF_cor_data))
+
+HighZNF_cor_data <- HighZNF_cor_data %>%
+  relocate("ZNF268") %>%
+  dplyr::rename(KMT2D = MLL4)
+
+HighZNF_cor <- cor_mat(HighZNF_cor_data)
+
+HighZNF_cor_pvals <- cor_get_pval(HighZNF_cor)
+
+
+
+HighZNF_cor_df <- HighZNF_cor %>%
+  cor_gather() %>% 
+  dplyr::rename(cor_High = cor) %>%
+  dplyr::rename(p_High = p) %>% 
+  filter(var1 == "ZNF268") 
+  
+
+HighZNF_cor_df$Gene_comb <- paste0(HighZNF_cor_df$var1, sep = "_", HighZNF_cor_df$var2 )
+
+
+  
+all(HighZNF_cor_df$Gene_comb == LowZNF_cor_df$Gene_comb)
+
+
+Cor_df_HighLow <- merge(LowZNF_cor_df, dplyr::select(HighZNF_cor_df, Gene_comb, cor_High, p_High) , by = "Gene_comb")
+
+Cor_df_HighLow <- Cor_df_HighLow %>%
+  mutate(Signifs = case_when(
+    p_Low < 0.05 & p_High < 0.05 ~ "Sig_both",
+    p_Low < 0.05 ~ "Sig_low",
+    p_High < 0.05 ~ "Sig_high",
+    TRUE ~ "Not_sig"
+  ))
+
+
+
+
+# Heatmap
+color_for_cor <- colorRampPalette(c("blue", "white", "red"))(20)
+
+#Low
+LowZNF_cor <- LowZNF_cor %>% column_to_rownames(var = "rowname")
+LowZNF_cor_mat <- as.matrix(LowZNF_cor)
+
+
+LowZNF_cor_pvals <- LowZNF_cor_pvals %>% column_to_rownames(var = "rowname")
+LowZNF_cor_mat_pmat <- as.matrix(LowZNF_cor_pvals)
+
+
+Figure_3D_Low <- corrplot(LowZNF_cor_mat, 
+                           method = "color", 
+                           addCoef.col = 'black',
+                           order = "original",
+                           tl.pos = 'lt',
+                           col = color_for_cor, 
+                           p.mat = LowZNF_cor_mat_pmat,  
+                           type = "lower",
+                           ylab = "Low") 
+
+
+#High
+HighZNF_cor <- HighZNF_cor %>% column_to_rownames(var = "rowname")
+HighZNF_cor_mat <- as.matrix(HighZNF_cor)
+
+HighZNF_cor_pvals <- HighZNF_cor_pvals %>% column_to_rownames(var = "rowname")
+HighZNF_cor_mat_pmat <- as.matrix(HighZNF_cor_pvals)
+
+
+
+Figure_3D_High <- corrplot(HighZNF_cor_mat, 
+                            method = "color", 
+                            addCoef.col = 'black',
+                            order = "original", 
+                            tl.pos = 'n',
+                            col = color_for_cor, 
+                            p.mat = HighZNF_cor_mat_pmat, 
+                            sig.level = 0.05, 
+                            type = "upper", add = TRUE) 
+
+
+
+
+```
+
+
+# Figure 3E 
+```{r, Figure_3E, fig.width=10, fig.height=6}
+genes_for_violin <- c("KMT2D", "SPOP", "FOXA1", "RYR2")
+
+clinEnriched_RNA <- TCGA_HiSeqV2 %>%
+  filter(row.names(TCGA_HiSeqV2) %in% c(genes_for_violin, "MLL4")) %>% # alias matched for KMT2D
+  dplyr::select(any_of(TCGA_data$sampleID[TCGA_data$NCCN == "Low/Inter"]))
+
+
+clinEnriched_RNA <- as.data.frame(t(clinEnriched_RNA))
+
+clinEnriched_RNA <- merge(clinEnriched_RNA, dplyr::select(TCGA_data, sampleID, ZNF268_groups), by.x = "row.names", by.y = "sampleID")
+
+clinEnriched_RNA <- clinEnriched_RNA %>%
+  column_to_rownames(var = "Row.names")%>%
+  dplyr::rename(KMT2D = MLL4)
+
+
+clinEnriched_RNA_long <- reshape2::melt(clinEnriched_RNA)
+
+
+clinEnriched_RNA_long$ZNF268_groups <- factor(clinEnriched_RNA_long$ZNF268_groups, 
+                                              levels = c("Low/Inter_Low_ZNF268", "Low/Inter_High_ZNF268"),
+                                              labels = c("Low/Inter-risk (Low ZNF268)", "Low/Inter-risk (High ZNF268)"))
+
+
+
+Figure_3E <- ggviolin(clinEnriched_RNA_long, 
+                      x = 'ZNF268_groups', 
+                      y = 'value', 
+                      fill = 'ZNF268_groups', 
+                      xlab = "ZNF268 groups", 
+                      ylab = 'Log2 (RSEM+1)',
+           palette = c("lightblue","darkblue"),
+           add = c('boxplot'),
+           add.params = list(alpha=0.9,fill='white'))+
+  facet_wrap(~variable, scales='free')+
+  stat_compare_means(label = "p.format", label.x = 1.25, size = 4, label.y.npc = "top") + 
+  theme_few(base_size = 15) +
+  theme(legend.position = 'bottom',
+        axis.text.x = element_blank()) + labs(fill = "ZNF268 groups")
+
+Figure_3E
+
+
+```
+
+# ============================================================
+# GDSC Drug Sensitivity — ZNF268-Low vs ZNF268-High
+# ============================================================
+
+```{r, Figure_3F_S9A_S9B, fig.width=7, fig.height=7}
+
+LowHighZNF_top50mutated <- list("Unique_lowZNF" = setdiff(getGeneSummary(TCGA_MAF_low_ZNFlow)$Hugo_Symbol[1:50], getGeneSummary(TCGA_MAF_low_ZNFhigh)$Hugo_Symbol[1:50]),
+                                "Unique_highZNF" = setdiff(getGeneSummary(TCGA_MAF_low_ZNFhigh)$Hugo_Symbol[1:50], getGeneSummary(TCGA_MAF_low_ZNFlow)$Hugo_Symbol[1:50]),
+                                "Common" = intersect(getGeneSummary(TCGA_MAF_low_ZNFlow)$Hugo_Symbol[1:50], getGeneSummary(TCGA_MAF_low_ZNFhigh)$Hugo_Symbol[1:50]))
+
+
+
+
+betas <- readr::read_csv(paste0(source_folder, "GDSCv2 gldsBetas.csv")) %>%
+    dplyr::rename(feature = `...1`) %>% na.omit()
+
+pvals <- readr::read_csv(paste0(source_folder, "GDSCv2 gldsPs.csv")) %>%
+    dplyr::rename(feature = `...1`) %>% na.omit()
+
+drug_anno <- readr::read_csv(
+    paste0(source_folder, "screened_compunds_rel_8.2.csv")
+) %>%
+    dplyr::mutate(
+        Drug_clean = stringr::str_to_lower(stringr::str_trim(DRUG_NAME))
+    ) %>%
+    dplyr::select(Drug_clean, TARGET, TARGET_PATHWAY) %>% na.omit()
+
+znf268_low_features  <- paste0(LowHighZNF_top50mutated$Unique_lowZNF,  "_mut")
+znf268_high_features <- paste0(LowHighZNF_top50mutated$Unique_highZNF, "_mut")
+
+low_found  <- znf268_low_features[znf268_low_features   %in% betas$feature]
+high_found <- znf268_high_features[znf268_high_features %in% betas$feature]
+
+cat("ZNF268-Low features found:", length(low_found), "\n")
+cat("ZNF268-High features found:", length(high_found), "\n")
+
+all_found <- c(low_found, high_found)
+
+gdsc_combined <- betas %>%
+    dplyr::filter(feature %in% all_found) %>%
+    tidyr::pivot_longer(-feature, names_to = "Drug", values_to = "Beta") %>%
+    dplyr::left_join(
+        pvals %>%
+            dplyr::filter(feature %in% all_found) %>%
+            tidyr::pivot_longer(-feature, names_to = "Drug", values_to = "P_value"),
+        by = c("feature", "Drug")
+    ) %>%
+    dplyr::mutate(
+        Feature_group = dplyr::if_else(
+            feature %in% low_found, "Low/Inter-risk (Low ZNF268)", "Low/Inter-risk (High ZNF268)"
+        )
+    ) %>%
+    dplyr::mutate(Drug_clean = stringr::str_to_lower(stringr::str_trim(Drug))) %>%
+    dplyr::left_join(drug_anno, by = "Drug_clean") %>%
+    dplyr::mutate(TARGET_PATHWAY = tidyr::replace_na(TARGET_PATHWAY, "Unknown"))
+
+drug_support <- gdsc_combined %>%
+    dplyr::filter(
+        Feature_group == "Low/Inter-risk (Low ZNF268)",
+        P_value < 0.05,
+        Beta < 0
+    ) %>%
+    dplyr::group_by(Drug, TARGET_PATHWAY) %>%
+    dplyr::summarise(
+        n_features_supporting = dplyr::n(),
+        features  = paste(gsub("_mut", "", feature), collapse = ", "),
+        mean_beta = round(mean(Beta), 3),
+        min_pval  = round(min(P_value), 4),
+        .groups   = "drop"
+    ) %>%
+    dplyr::arrange(dplyr::desc(n_features_supporting), mean_beta)
+
+cat("\nTop 20 drug candidates:\n")
+print(head(drug_support, 20), n = 20)
+
+readr::write_csv(drug_support,
+                 "results_Figure4_GDSC_ZNF268Low_drugs.csv")
+
+# Fix Inf p-values
+# p = 0 in GDSC = below machine precision
+# Cap at ceiling = min non-zero p minus one step
+
+p_ceiling <- drug_support %>%
+    dplyr::filter(min_pval > 0) %>%
+    dplyr::pull(min_pval) %>%
+    min() %>%
+    {-log10(.) + 0.5}
+
+cat("Plot p-value ceiling:", round(p_ceiling, 2), "\n")
+
+plot_data <- drug_support %>%
+    dplyr::mutate(
+        neg_log10_p = dplyr::if_else(
+            min_pval == 0, p_ceiling, -log10(min_pval)
+        ),
+        is_capped = min_pval == 0,
+        pathway_group = dplyr::case_when(
+            TARGET_PATHWAY == "ERK MAPK"   ~ "MAPK",
+            TARGET_PATHWAY == "PI3K/MTOR"  ~ "PI3K/mTOR",
+            TARGET_PATHWAY == "Cell cycle" ~ "Cell cycle",
+            TARGET_PATHWAY == "Mitosis"    ~ "Mitosis",
+            TARGET_PATHWAY %in% c(
+                "Genome integrity", "DNA replication"
+            )                               ~ "DNA damage",
+            TARGET_PATHWAY %in% c(
+                "Chromatin histone methylation",
+                "Chromatin histone acetylation",
+                "Chromatin other"
+            )                               ~ "Epigenetic",
+            TARGET_PATHWAY == "Metabolism"  ~ "Metabolic",
+            TRUE                            ~ "Other"
+        ),
+        Drug_label = Drug %>%
+            stringr::str_replace_all("\\.", "-") %>%
+            stringr::str_replace("^X-", "")
+    )
+
+pathway_colors <- c(
+    "MAPK"        = "#E08214",
+    "PI3K/mTOR"   = "#4DAC26",
+    "Cell cycle"  = "#74ADD1",
+    "Mitosis"     = "#F781BF",
+    "DNA damage"  = "#4393C3",
+    "Epigenetic"  = "#8B4DA8",
+    "Metabolic"   = "#D6604D",
+    "Other"       = "grey60",
+    "Unknown"       = "white"
+)
+
+top20_drugs <- plot_data %>%
+    dplyr::arrange(mean_beta) %>%
+    head(20) %>%
+    dplyr::pull(Drug)
+
+heat_data <- betas %>%
+    dplyr::filter(feature %in% low_found) %>%
+    dplyr::select(feature, dplyr::any_of(top20_drugs)) %>%
+    dplyr::mutate(feature = gsub("_mut", "", feature)) %>%
+    tibble::column_to_rownames("feature") %>% na.omit()
+
+pval_data <- pvals %>%
+    dplyr::filter(feature %in% low_found) %>%
+    dplyr::select(feature, dplyr::any_of(top20_drugs)) %>%
+    dplyr::mutate(feature = gsub("_mut", "", feature)) %>%
+    tibble::column_to_rownames("feature")%>% na.omit()
+
+# Remove NAs
+keep_cols   <- colSums(is.na(heat_data)) == 0
+heat_data   <- heat_data[, keep_cols, drop = FALSE]
+pval_data   <- pval_data[, keep_cols, drop = FALSE]
+keep_rows   <- rowSums(is.na(heat_data)) == 0
+heat_data   <- heat_data[keep_rows, , drop = FALSE]
+pval_data   <- pval_data[keep_rows, , drop = FALSE]
+sig_mat     <- ifelse(pval_data < 0.05, "*", "")
+
+
+Figure_3F <- if(nrow(heat_data) > 1 & ncol(heat_data) > 1){
+    max_abs <- max(abs(heat_data), na.rm = TRUE)
+    pheatmap::pheatmap(
+        mat             = t(heat_data),
+        display_numbers = t(sig_mat),
+        number_color    = "black",
+        fontsize_number = 20,legend_title='R',
+        color = colorRampPalette(rev(RColorBrewer::brewer.pal(11, "RdBu")))(100),
+        breaks          = seq(-max_abs, max_abs, length.out = 101),
+        cluster_rows    = nrow(heat_data) > 2,
+        cluster_cols    = ncol(heat_data) > 2,
+        cellwidth       = 15,angle_col = 45,
+        cellheight      = 15,
+        fontsize_col    = 12,
+        fontsize_row    = 12,
+        border_color    = "white",
+        main = "Top 20 drug sensitivity betas\nLow/Inter-risk (Low ZNF268) mutations\nGDSC2 (* p < 0.05 | Blue = sensitive | Red = resistant)",
+        width = 6, height = 6
+    )
+}
+
+Figure_3F
+
+label_drugs <- c(
+    "Dabrafenib", "Trametinib", "Selumetinib",  # BRAF/MAPK
+    "SCH772984", "Ulixertinib", "VX-11e",        # ERK
+    "AZD6738", "VE821",                           # ATR/ATRX
+    "Uprosertib", "Afuresertib",                  # PI3K/AKT
+    "Vinorelbine", "Tozasertib"                   # Mitosis
+)
+
+Figure_S9A <- ggplot2::ggplot(
+    plot_data,
+    ggplot2::aes(
+        x     = mean_beta,
+        y     = neg_log10_p,
+        size  = n_features_supporting,
+        color = pathway_group,
+        shape = is_capped,
+        label = dplyr::if_else(Drug_label %in% label_drugs,
+                               Drug_label, NA_character_)
+    )
+) +
+    ggplot2::geom_vline(xintercept = 0, linetype = "dashed",
+                        color = "grey40", linewidth = 0.5) +
+    ggplot2::geom_hline(yintercept = -log10(0.05), linetype = "dashed",
+                        color = "grey40", linewidth = 0.5) +
+    ggplot2::geom_hline(yintercept = p_ceiling, linetype = "dotted",
+                        color = "grey60", linewidth = 0.4) +
+    ggplot2::geom_point(alpha = 0.8) +
+    ggrepel::geom_label_repel(
+        na.rm = TRUE, size = 3, box.padding = 0.5,
+        max.overlaps = 25, fontface = "bold", label.size = 0.2
+    ) +
+    ggplot2::scale_shape_manual(
+        values = c("FALSE" = 16, "TRUE" = 17),
+        labels = c("FALSE" = "Exact p-value",
+                   "TRUE"  = "p < machine precision"),
+        name = NULL
+    ) +
+    ggplot2::scale_size_continuous(
+        name = "N mutations\nsupporting",
+        range = c(3, 10), breaks = c(1, 2, 4, 6, 8)
+    ) +
+    ggplot2::scale_color_manual(values = pathway_colors, name = "Drug pathway") +
+    ggplot2::scale_y_continuous(
+        breaks = c(-log10(0.05), 1, 2, 3, round(p_ceiling, 1)),
+        labels = c("0.05", "0.1", "0.01", "0.001",
+                   paste0("≤", formatC(10^(-p_ceiling),
+                                       format = "e", digits = 1)))
+    ) +
+    ggplot2::theme_bw(base_size = 12) +
+    ggplot2::labs(
+        title    = "Drug Vulnerability Landscape, Low ZNF268 Signature",
+        subtitle = "GDSC2 | Low/Intermediate Risk TCGA-PRAD",
+        x = "Mean Beta (negative = Low ZNF268 mutations confer sensitivity)",
+        y = "P-value",
+        caption = paste0(
+            "Triangles = p < machine precision (dotted line ceiling)\n",
+            "Bubble size = number of Low ZNF268 mutations independently supporting"
+        )
+    ) +
+    ggplot2::theme(
+        legend.position = "right",
+        plot.title      = ggplot2::element_text(face = "bold", size = 12),
+        plot.caption    = ggplot2::element_text(size = 8, color = "grey40", hjust = 0)
+    )
+
+Figure_S9A
+
+
+top20 <- plot_data %>%
+    dplyr::arrange(mean_beta) %>%
+    head(20) %>%
+    dplyr::mutate(
+        Drug_label = forcats::fct_reorder(Drug_label, mean_beta)
+    )
+
+Figure_S9B <- ggplot2::ggplot(
+    top20,
+    ggplot2::aes(x = Drug_label, y = mean_beta, fill = pathway_group)
+) +
+    ggplot2::geom_col(alpha = 0.85, width = 0.7) +
+    ggplot2::geom_hline(yintercept = 0, color = "grey30", linewidth = 0.5) +
+    ggplot2::geom_text(
+        ggplot2::aes(label = paste0("n=", n_features_supporting),
+                     y = mean_beta - 0.02),
+        hjust = 1.1, size = 3, color = "white", fontface = "bold"
+    ) +
+    ggplot2::coord_flip(expand = c(1,0)) +
+    ggplot2::scale_fill_manual(values = pathway_colors, name = "Drug class") +
+    ggplot2::theme_bw(base_size = 15) +
+    ggplot2::labs(
+        title    = "Predicted Drug Vulnerabilities - Low ZNF268",
+        subtitle = "Low/Intermediate Risk TCGA-PRAD | GDSC2",
+        x = NULL,
+        y = "Mean Beta coefficient (more negative = stronger sensitivity)",
+        caption = paste0(
+            "n = Low ZNF268 enriched mutations supporting sensitivity (p<0.05)\n",
+            "Key drivers: BRAF → MAPK inhibitors | ",
+            "ATRX → ATR inhibitors | CHD4/SACS → PI3K/AKT inhibitors"
+        )
+    ) +
+    ggplot2::theme(
+        legend.position = "right",
+        plot.title      = ggplot2::element_text(face = "bold",hjust = 0.5,vjust = 0.5),
+        plot.caption    = ggplot2::element_text(size = 8, color = "grey40", hjust = 0)
+    )
+
+Figure_S9B
+
+```
+
+
+Drug proximity
+```{r}
+library(httr)
+library(jsonlite)
+library(STRINGdb)
+library(igraph)
+library(dplyr)
+library(openxlsx)
+
+disease_gene <- "ZNF268"
+
+gdsc_drugs <- c(
+    "AZD6738", "VE821", "Vincristine", "Uprosertib-1", "Vinorelbine",
+    "Uprosertib", "Alisertib", "VX-11e", "Dihydrorotenone", "MK-8776",
+    "Ulixertinib-1", "Ulixertinib", "SCH772984", "Selumetinib", "ERK_2440",
+    "ERK_6604", "PLX-4720", "PD0325901", "Trametinib", "Dabrafenib"
+)
+
+fetch_dgidb_targets <- function(drug_list) {
+    message("Querying DGIdb GraphQL API...")
+
+    clean_names <- unique(toupper(gsub("-\\d+$", "", drug_list)))
+    formatted_names <- paste0('"', paste(clean_names, collapse = '", "'), '"')
+
+    gql_query <- sprintf('{
+    drugs(names: [%s]) {
+      nodes {
+        name
+        interactions {
+          gene {
+            name
+          }
+        }
+      }
+    }
+  }', formatted_names)
+
+    res <- POST(
+        url = "https://dgidb.org/api/graphql",
+        body = list(query = gql_query),
+        encode = "json",
+        timeout(15)
+    )
+
+    drug_targets <- list()
+    if (status_code(res) == 200) {
+        parsed <- content(res, as = "parsed")
+        nodes <- parsed$data$drugs$nodes
+        if (length(nodes) > 0) {
+            for (node in nodes) {
+                d_name <- node$name
+                genes <- unlist(lapply(node$interactions, function(x) x$gene$name))
+                drug_targets[[d_name]] <- unique(genes)
+            }
+        }
+    }
+    return(drug_targets)
+}
+
+api_targets <- fetch_dgidb_targets(gdsc_drugs)
+
+fallback_targets <- list(
+    "AZD6738"        = c("ATR"),
+    "VE821"          = c("ATR"),
+    "Vincristine"    = c("TUBB", "TUBA1A"),
+    "Uprosertib-1"   = c("AKT1", "AKT2", "AKT3"),
+    "Uprosertib"     = c("AKT1", "AKT2", "AKT3"),
+    "Vinorelbine"    = c("TUBB", "TUBA1A"),
+    "Alisertib"      = c("AURKA"),
+    "VX-11e"         = c("MAPK1", "MAPK3"),
+    "Dihydrorotenone"= c("NDUFS1", "NDUFV1"),
+    "MK-8776"        = c("CHEK1"),
+    "Ulixertinib-1"  = c("MAPK1", "MAPK3"),
+    "Ulixertinib"    = c("MAPK1", "MAPK3"),
+    "SCH772984"      = c("MAPK1", "MAPK3"),
+    "Selumetinib"    = c("MAP2K1", "MAP2K2"),
+    "ERK_2440"       = c("MAPK1", "MAPK3"),
+    "ERK_6604"       = c("MAPK1", "MAPK3"),
+    "PLX-4720"       = c("BRAF"),
+    "PD0325901"      = c("MAP2K1", "MAP2K2"),
+    "Trametinib"     = c("MAP2K1", "MAP2K2"),
+    "Dabrafenib"     = c("BRAF")
+)
+
+final_drug_targets <- list()
+for (drug in gdsc_drugs) {
+    clean_key <- toupper(gsub("-\\d+$", "", drug))
+
+    targets <- c()
+    if (clean_key %in% names(api_targets)) {
+        targets <- api_targets[[clean_key]]
+    }
+    if (length(targets) == 0 && drug %in% names(fallback_targets)) {
+        targets <- fallback_targets[[drug]]
+    }
+    final_drug_targets[[drug]] <- unique(targets)
+}
+string_db <- STRINGdb$new(version="12.0", species=9606, score_threshold=700, input_directory="")
+raw_graph <- igraph::simplify(string_db$get_graph())
+
+components <- igraph::components(raw_graph)
+lcc_nodes <- V(raw_graph)[components$membership == which.max(components$csize)]
+ppi_graph <- induced_subgraph(raw_graph, vids = lcc_nodes)
+
+all_genes_df <- data.frame(gene = unique(c(disease_gene, unlist(final_drug_targets))))
+mapped_genes <- string_db$map(all_genes_df, "gene", removeUnmappedRows = TRUE)
+
+mapped_genes <- mapped_genes %>% filter(STRING_id %in% V(ppi_graph)$name)
+
+disease_string_id <- mapped_genes$STRING_id[mapped_genes$gene == disease_gene]
+
+if (length(disease_string_id) == 0) {
+    stop("Disease gene '", disease_gene, "' is not present in the main component of the network.")
+}
+get_mean_shortest_distance <- function(graph, sources, targets) {
+    dist_matrix <- distances(graph, v = sources, to = targets)
+
+    if (is.null(dim(dist_matrix))) {
+        min_dists <- dist_matrix
+    } else {
+        min_dists <- apply(dist_matrix, 1, function(row) {
+            valid <- row[is.finite(row)]
+            if (length(valid) == 0) return(NA)
+            return(min(valid))
+        })
+    }
+
+    valid_min_dists <- min_dists[is.finite(min_dists)]
+    if (length(valid_min_dists) == 0) return(NA)
+    return(mean(valid_min_dists))
+}
+
+calculate_proximity <- function(graph, drug_targets, disease_node, n_permutations = 500, seed=100) {
+    if (!is.null(seed)) set.seed(seed)
+    valid_targets <- intersect(drug_targets, V(graph)$name)
+    valid_disease <- intersect(disease_node, V(graph)$name)
+
+    if (length(valid_targets) == 0 || length(valid_disease) == 0) {
+        return(data.frame(
+            observed_dist = NA_real_,
+            z_score = NA_real_,
+            p_value = NA_real_,
+            mapped_targets = 0
+        ))
+    }
+    observed_dist <- get_mean_shortest_distance(graph, valid_targets, valid_disease)
+
+    if (is.na(observed_dist) || !is.finite(observed_dist)) {
+        return(data.frame(
+            observed_dist = NA_real_,
+            z_score = NA_real_,
+            p_value = NA_real_,
+            mapped_targets = length(valid_targets)
+        ))
+    }
+    all_nodes <- V(graph)$name
+    random_distances <- numeric(n_permutations)
+
+    for (i in 1:n_permutations) {
+        rand_targets <- sample(all_nodes, size = length(valid_targets))
+        random_distances[i] <- get_mean_shortest_distance(graph, rand_targets, valid_disease)
+    }
+    valid_nulls <- random_distances[is.finite(random_distances)]
+
+    if (length(valid_nulls) == 0) {
+        return(data.frame(
+            observed_dist = round(observed_dist, 3),
+            z_score = NA_real_,
+            p_value = NA_real_,
+            mapped_targets = length(valid_targets)
+        ))
+    }
+
+    mu <- mean(valid_nulls)
+    sigma <- sd(valid_nulls)
+    if (is.na(sigma) || sigma == 0) {
+        z_score <- 0.0
+    } else {
+        z_score <- (observed_dist - mu) / sigma
+    }
+    p_value <- (sum(valid_nulls <= observed_dist) + 1) / (length(valid_nulls) + 1)
+
+    return(data.frame(
+        observed_dist  = round(observed_dist, 3),
+        z_score        = round(z_score, 3),
+        p_value        = round(p_value, 4),
+        mapped_targets = length(valid_targets)
+    ))
+}
+
+results_list <- list()
+
+for (drug in names(final_drug_targets)) {
+    set.seed(100)
+
+    gene_symbols <- final_drug_targets[[drug]]
+    string_ids <- mapped_genes$STRING_id[mapped_genes$gene %in% gene_symbols]
+
+    res <- calculate_proximity(ppi_graph, string_ids, disease_string_id, n_permutations = 500)
+    res$drug <- drug
+    res$target_genes <- paste(gene_symbols, collapse = ", ")
+
+    results_list[[drug]] <- res
+}
+
+# Combine into results table
+final_results <- bind_rows(results_list) %>%
+    select(drug, target_genes, mapped_targets, observed_dist, z_score, p_value) %>%
+    arrange(z_score)
+
+
+table_for_export <- final_results %>%
+    mutate(
+        p_value = ifelse(p_value < 0.001, "< 0.001", sprintf("%.3f", p_value)),
+        z_score = sprintf("%.2f", z_score),
+        observed_dist = sprintf("%.2f", observed_dist)
+    ) %>%
+    rename(
+        `Candidate Drug` = drug,
+        `Target Genes` = target_genes,
+        `Mapped Targets (|T|)` = mapped_targets,
+        `Observed Distance (d_obs)` = observed_dist,
+        `Proximity Z-score` = z_score,
+        `Empirical p-value` = p_value
+    )
+
+wb <- createWorkbook()
+sheet_name <- "Supplemental Table X"
+addWorksheet(wb, sheet_name)
+
+header_style <- createStyle(
+    fontName = "Arial",
+    fontSize = 11,
+    fontColour = "black",
+    halign = "center",
+    valign = "center",
+    textDecoration = "bold"
+)
+
+center_style <- createStyle(fontName = "Arial", fontSize = 10, halign = "left", valign = "center")
+left_style   <- createStyle(fontName = "Arial", fontSize = 10, halign = "left",   valign = "center")
+
+writeData(wb, sheet_name, table_for_export, startRow = 1, startCol = 1)
+
+addStyle(wb, sheet_name, header_style, rows = 1, cols = 1:ncol(table_for_export), gridExpand = TRUE)
+
+setColWidths(wb, sheet_name, cols = 1:ncol(table_for_export), widths = "auto")
+
+saveWorkbook(wb, "Supplemental_Table_7_Network_Proximity.xlsx", overwrite = TRUE)
+message("Excel file successfully generated: Supplemental_Table_7_Network_Proximity.xlsx")
+```
+
+
+
+
+
+# Figure 4A and Supplemental Figure 10A
+```{r, Figure_4_S10A, fig.width=15, fig.height=10}
+# Keep top 5000 most variable genes 
+
+gene_vars <- apply(TCGA_RNAseq_primaries, 1, var)
+sorted_genes <- names(sort(gene_vars, decreasing = TRUE))
+top_var_genes <- sorted_genes[1:5000] 
+
+if (!("ZNF268" %in% top_var_genes)) {
+  top_var_genes <- c("ZNF268", top_var_genes)
+}
+
+TCGA_RNAseq_filtered <- TCGA_RNAseq_primaries[top_var_genes, ]
+
+
+
+TCGA_ZNF268Groups <- as.data.frame(TCGA_data[,c('sampleID','ZNF268_groups')])
+
+expr_low_inter_highZNF <- TCGA_RNAseq_filtered[,colnames(TCGA_RNAseq_filtered)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_High_ZNF268',]$sampleID]
+expr_low_inter_lowZNF <- TCGA_RNAseq_filtered[,colnames(TCGA_RNAseq_filtered)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_Low_ZNF268',]$sampleID]
+expr_high_risk <- TCGA_RNAseq_filtered[,colnames(TCGA_RNAseq_filtered)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'High',]$sampleID]
+
+
+network_plotting <- function(expr_matrix, group_title, group_color, key_genes = NULL, n_genes) {
+
+    gene_data <- as.data.frame(t(expr_matrix))
+    gene_data <- gene_data[, apply(gene_data, 2, var) != 0]
+
+    cor_ranked <- corrr::correlate(gene_data, quiet = TRUE) %>%
+        corrr::focus(ZNF268) %>%
+        dplyr::arrange(dplyr::desc(abs(ZNF268))) %>%
+        dplyr::slice_head(n = n_genes) %>%
+        dplyr::mutate(
+            rank      = dplyr::row_number(),
+            group     = group_title,
+            direction = dplyr::if_else(ZNF268 > 0, "Positive", "Negative")
+        ) %>%
+        dplyr::select(rank, gene = term, correlation = ZNF268,
+                      direction, group)
+
+    top_genes <- dplyr::pull(cor_ranked, gene)
+
+    cor_df <- corrr::correlate(
+        dplyr::select(gene_data, ZNF268, dplyr::all_of(top_genes)),
+        quiet = TRUE
+    ) %>%
+        corrr::stretch() %>%
+        dplyr::filter(x == "ZNF268", x != y) %>%
+        dplyr::mutate(
+            direction = dplyr::if_else(r > 0, "Positive", "Negative"),
+            weight    = abs(r)
+        )
+
+    graph <- tidygraph::as_tbl_graph(cor_df, directed = FALSE) %>%
+        tidygraph::activate(nodes) %>%
+        dplyr::mutate(
+            is_center   = (name == "ZNF268"),
+            is_key      = (name %in% key_genes),
+            direction   = cor_df$direction[match(name, cor_df$y)],
+            node_weight = dplyr::if_else(
+                is_center, 1, cor_df$weight[match(name, cor_df$y)]
+            ),
+            node_size = dplyr::case_when(
+                is_center ~ 20,
+                TRUE ~ 14)
+            ,
+            node_fill = dplyr::case_when(
+                is_center                        ~ "#FFC107",
+                is_key & direction == "Positive" ~ "#E41A1C",
+                is_key & direction == "Negative" ~ "#377EB8",
+                TRUE                             ~ "#D3D3D3"
+            )
+        )
+
+    set.seed(42)
+    p <- ggraph::ggraph(graph, layout = "stress") +
+        ggraph::geom_edge_arc(
+            ggplot2::aes(color = direction, edge_width = weight),
+            curvature = 0.15, alpha = 0.9
+        ) +
+        ggraph::scale_edge_width(range = c(0.8, 5), guide = "none") +
+        ggraph::scale_edge_color_manual(
+            values = c("Positive" = "#FF4B4B", "Negative" = "#4B9CFF")
+        ) +
+        ggraph::geom_node_point(
+            ggplot2::aes(fill = node_fill, size = node_size),
+            shape = 21, color = "black", stroke = 1.3
+        ) +
+        ggplot2::scale_fill_identity() +
+        ggplot2::scale_size_identity() +
+        ggraph::geom_node_point(
+            data = function(x) dplyr::filter(x, is_center),
+            ggplot2::aes(size = node_size + 3),
+            shape = 21, fill = NA, color = "gold3", stroke = 2
+        ) +
+        ggraph::geom_node_text(
+            ggplot2::aes(
+                label    = name,
+                fontface = dplyr::if_else(is_center | is_key, "bold", "plain"),
+                size     = dplyr::if_else(is_center | is_key, 5.5, 4.5)
+            ),
+            repel = TRUE, color = "black",
+            bg.color = "white", bg.r = 0.15, point.padding = NA
+        ) +
+        ggraph::theme_graph(background = "white") +
+        ggplot2::theme(
+            plot.title       = ggplot2::element_text(
+                color = "black", size = 16, face = "bold",
+                hjust = 0.5, margin = ggplot2::margin(b = 20)
+            ),
+            panel.background = ggplot2::element_rect(
+                fill      = ggplot2::alpha(group_color, 0.3),
+                color     = "black",
+                linewidth = 1
+            ),
+            legend.position  = "none",
+            legend.text      = ggplot2::element_text(color = "black", size = 12),
+            legend.title     = ggplot2::element_blank(),
+            plot.margin      = ggplot2::margin(15, 15, 15, 15)
+        ) +
+        ggplot2::labs(title = group_title)
+
+    return(list(
+        plot      = p,
+        cor_table = cor_ranked
+    ))
+}
+
+Figure_4A1 <- network_plotting(expr_low_inter_highZNF,
+                             "Low/Inter-risk (High ZNF268)",
+                             group_color = "royalblue",n_genes=30)
+
+Figure_4A2 <- network_plotting(expr_low_inter_lowZNF,
+                             "Low/Inter-risk (Low ZNF268)",
+                             group_color = "#4E79A7",n_genes=30)
+
+Figure_4A3 <- network_plotting(expr_high_risk,
+                             "High/Very High-risk",
+                             group_color = "gold3",n_genes=30)
+
+
+result_high_lowint <- network_plotting(
+    expr_matrix = expr_low_inter_highZNF,
+    group_title = "Low/Inter-risk (High ZNF268)",
+    group_color = "royalblue",
+    key_genes   = NULL,
+    n_genes     = 100
+)
+
+result_low_lowint <- network_plotting(
+    expr_matrix = expr_low_inter_lowZNF,
+    group_title = "Low/Inter-risk (Low ZNF268)",
+    group_color = "#4E79A7",
+    key_genes   = NULL,
+    n_genes     = 100
+)
+
+result_highvh <- network_plotting(
+    expr_matrix = expr_high_risk,
+    group_title = "High/Very High-risk",
+    group_color = "#FFC107",
+    key_genes   = NULL,
+    n_genes     = 100
+)
+
+
+cor_high_lowint <- result_high_lowint$cor_table
+cor_low_lowint  <- result_low_lowint$cor_table
+cor_highvh      <- result_highvh$cor_table
+
+
+decay_data <- dplyr::bind_rows(
+    cor_high_lowint %>%
+        dplyr::mutate(context = "Low/Inter-risk (High ZNF268)"),
+    cor_low_lowint %>%
+        dplyr::mutate(context = "Low/Inter-risk (Low ZNF268)"),
+    cor_highvh %>%
+        dplyr::mutate(context = "High/Very High-risk")
+)
+
+Figure_4A <- Figure_4A1$plot | Figure_4A2$plot | Figure_4A3$plot
+
+
+
+
+Figure_S10A <- ggplot2::ggplot(
+    decay_data,
+    ggplot2::aes(x = rank,
+                 y = abs(correlation),
+                 color = context)
+) +
+    ggplot2::geom_line(linewidth = 3) +
+    ggplot2::geom_hline(yintercept = 0.3,
+                        linetype = "dashed",
+                        color = "grey40") +
+    ggplot2::geom_hline(yintercept = 0.2,
+                        linetype = "dotted",
+                        color = "grey60") +
+    ggplot2::scale_color_manual(
+        values = c(
+            "Low/Inter-risk (High ZNF268)" = "royalblue",
+            "Low/Inter-risk (Low ZNF268)"  = "skyblue2",
+            "High/Very High-risk"      = "#FFC107"
+        )
+    ) +
+    ggplot2::theme_bw(base_size = 12) +
+    ggplot2::labs(
+        title   = "Correlation decay by rank per group",
+        x       = "Gene rank",
+        y       = "Absolute correlation with ZNF268",
+        color   = NULL,
+        caption = "Dashed = r 0.3 | Dotted = r 0.2\nUse natural elbow as n_genes cutoff"
+    ) +
+    ggplot2::theme(
+        legend.position = "bottom",
+        plot.title = ggplot2::element_text(face = "bold")
+    )
+
+
+Figure_4A
+Figure_S10A
+```
+
+
+# Figure S10B and S10C
+```{r, Figure_S10B_S10C}
+
+#### rewiring score
+
+set.seed(1)
+
+samples <- colnames(TCGA_RNAseq_primaries)
+
+expr_low_inter_highZNF <- TCGA_RNAseq_primaries[,colnames(TCGA_RNAseq_primaries)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_High_ZNF268',]$sampleID]
+expr_low_inter_lowZNF <- TCGA_RNAseq_primaries[,colnames(TCGA_RNAseq_primaries)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_Low_ZNF268',]$sampleID]
+
+get_connectivity <- function(expr_matrix, GOI="ZNF268") {
+    
+    expr <- log2(expr_matrix + 1)
+    expr <- expr[rowMeans(expr) > 1, ]
+    datExpr <- t(expr)
+    
+    adj <- adjacency(datExpr, power = 6)
+    TOM <- TOMsimilarity(adj)
+    
+    gene_names <- colnames(datExpr)
+    colnames(TOM) <- gene_names
+    rownames(TOM) <- gene_names
+    
+    znf_vec <- TOM[GOI, ]
+    
+    data.frame(gene = gene_names, znf_conn = znf_vec)
+}
+
+
+conn_highZNF <- get_connectivity(expr_low_inter_highZNF)
+conn_lowZNF  <- get_connectivity(expr_low_inter_lowZNF)
+
+df_rewire <- merge(conn_highZNF, conn_lowZNF, by="gene")
+df_rewire$rewire <- df_rewire$znf_conn.x - df_rewire$znf_conn.y
+
+df_rewire <- df_rewire[order(abs(df_rewire$rewire), decreasing=TRUE), ]
+
+
+df_rewire$rank <- 1:nrow(df_rewire)
+df_rewire$highlights <- df_rewire$rank<51
+df_rewire$highLabels <- ifelse(df_rewire$highlights=='TRUE',df_rewire$gene,NA)
+
+
+Figure_S10B <- ggplot(df_rewire, aes(y=rank, x=rewire, color = highlights, label=highLabels)) +
+    geom_point(alpha=0.5) +
+    geom_vline(xintercept=0, linetype="dashed") +
+    geom_text_repel(max.overlaps = 80) +
+    scale_color_aaas() +
+    scale_fill_aaas()+
+    theme_classic(base_size = 20) +
+    labs(title="ZNF268 network rewiring",
+         y="Genes (ranked)", 
+         x="Δ connectivity") +
+    theme(legend.position = 'none')
+
+set.seed(20)
+ranks <- df_rewire$rewire
+names(ranks) <- df_rewire$gene
+
+fgseaRes <- fgsea(
+    pathways = Hallmark_list,
+    stats = ranks,
+    nperm = 5000
+)
+
+topPathways <- fgseaRes[order(fgseaRes$padj), ][1:20, ]
+
+plot_data <- fgseaRes %>%
+    mutate(
+        logP_plot = -log10(pval),
+        pathway = str_remove(pathway, "HALLMARK_") %>% str_replace_all("_", " ")
+    )
+
+
+Figure_S10C <- ggplot(plot_data[plot_data$pval<0.05,], aes(x=reorder(pathway, NES), y=-NES,color=NES,fill=NES)) +
+    geom_col() +
+    coord_flip() +
+    scale_color_viridis(direction = -1)+
+    scale_fill_viridis(direction = -1)+
+    theme_classic(base_size = 20) +
+    labs(title="Pathways associated with ZNF268 rewiring",y='-(NES)',x='Hallmark Pathways')+
+    theme(legend.position = 'none',axis.text.y = element_text(angle = 20,size = 20),
+          axis.title.x = element_text(face = 'bold'),
+          axis.text.x = element_text(face = 'bold'))
+Figure_S10B
+Figure_S10C
+```
+
+# Supplemental Figure 11A and 11B
+```{r, Figure_S6B_4D, fig.width=6, fig.height=8}
+TCGA_data$Combined_Strata <- paste(TCGA_data$NCCN, TCGA_data$PFS_EVENT, sep = "_")
+set.seed(50)
+split_indices <- createDataPartition(
+  y = TCGA_data$Combined_Strata, 
+  p = 0.50,        
+  list = FALSE
+)
+split_A_samples <- TCGA_data$sampleID[split_indices]
+split_B_samples <- TCGA_data$sampleID[-split_indices]
+
+expr_split_A <- TCGA_RNAseq_filtered[, colnames(TCGA_RNAseq_filtered)%in%split_A_samples]
+expr_split_B <- TCGA_RNAseq_filtered[, colnames(TCGA_RNAseq_filtered)%in%split_B_samples]
+
+expr_split_A_highZNF <- expr_split_A[,colnames(expr_split_A)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_High_ZNF268',]$sampleID]
+expr_split_A_lowZNF <- expr_split_A[,colnames(expr_split_A)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_Low_ZNF268',]$sampleID]
+
+expr_split_B_highZNF <- expr_split_B[,colnames(expr_split_B)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_High_ZNF268',]$sampleID]
+expr_split_B_lowZNF <- expr_split_B[,colnames(expr_split_B)%in%TCGA_ZNF268Groups[TCGA_ZNF268Groups$ZNF268_groups%in%'Low/Inter_Low_ZNF268',]$sampleID]
+
+plan(multisession, workers = as.numeric(availableCores()-4))
+
+handlers("progress")
+
+stability_rewiring_parallel <- function(expr_highZNF, expr_lowZNF, 
+                                        GOI = "ZNF268", 
+                                        n_iter = 100, 
+                                        sample_frac = 0.8, 
+                                        topN = 50) {
+  
+  all_genes <- rownames(expr_highZNF)
+  
+  p <- progressor(steps = n_iter)
+  
+  iteration_results <- future_lapply(1:n_iter, function(i) {
+    
+    samp_high <- sample(colnames(expr_highZNF), size = floor(sample_frac * ncol(expr_highZNF)))
+    samp_low  <- sample(colnames(expr_lowZNF), size = floor(sample_frac * ncol(expr_lowZNF)))
+    
+    conn_high <- get_connectivity(expr_highZNF[, samp_high], GOI)
+    conn_low  <- get_connectivity(expr_lowZNF[, samp_low], GOI)
+    
+    df <- merge(conn_high, conn_low, by = "gene")
+    df$rewire <- df$znf_conn.x - df$znf_conn.y
+    df <- df[order(abs(df$rewire), decreasing = TRUE), ]
+    
+    p() 
+    
+    return(head(df$gene, topN))
+    
+  }, future.seed = TRUE) 
+
+  stability_mat <- matrix(0, nrow = length(all_genes), ncol = n_iter)
+  rownames(stability_mat) <- all_genes
+  for (i in 1:n_iter) { stability_mat[iteration_results[[i]], i] <- 1 }
+  
+  result <- data.frame(gene = rownames(stability_mat), stability = rowMeans(stability_mat))
+  return(result[order(result$stability, decreasing = TRUE), ])
+}
+
+set.seed(50)
+
+with_progress({
+  stability_res.Split.A <- stability_rewiring_parallel(
+    expr_highZNF =  expr_split_A_highZNF,
+    expr_lowZNF =  expr_split_A_lowZNF,
+    n_iter = 100,
+    sample_frac = 0.8,
+    topN = 50
+  )
+})
+
+set.seed(50)
+with_progress({
+  stability_res.Split.B <- stability_rewiring_parallel(
+    expr_highZNF =expr_split_B_highZNF,
+    expr_lowZNF = expr_split_B_lowZNF,
+    n_iter = 100,
+    sample_frac = 0.8,
+    topN = 50
+  )
+})
+plan(sequential) # release the engaged cores
+
+stability_res <- list(Split.A=stability_res.Split.A,Split.B=stability_res.Split.B)
+
+combined_stability <- dplyr::bind_rows(
+  stability_res$Split.A %>% dplyr::mutate(Set = "Split A"),
+  stability_res$Split.B %>% dplyr::mutate(Set = "Split B")
+)
+
+combined_stability$Stable <- ifelse(combined_stability$stability >= 0.8,'Yes','No')
+combined_stability$Set <- factor(combined_stability$Set)
+
+combined_stability$Stable <- ifelse(combined_stability$gene%in%intersect(stability_res$Split.A[stability_res$Split.A$stability>=0.8,]$gene,stability_res$Split.B[stability_res$Split.B$stability>=0.8,]$gene),'Intersected',combined_stability$Stable)
+
+combined_stability$Stable <- factor(combined_stability$Stable,levels=c('Intersected','Yes','No'))
+
+
+Figure_S11A <- ggplot(combined_stability[combined_stability$stability>=0.8,], aes(x = tidytext::reorder_within(gene, -stability, Set), y = stability, fill = Stable)) +
+    geom_col() +
+    geom_hline(yintercept = 0.8, linetype = 'dashed', colour = 'red', linewidth = 1.2) +
+    
+    facet_wrap(~Set, scales = "free_x",ncol=1) +
+    
+    tidytext::scale_x_reordered() +
+    
+    scale_fill_manual(values = c('No' = 'gray', 'Yes' = 'gold3','Intersected'='#3B4992FF')) +
+    theme_classic(base_size = 18) +
+    labs(
+      title = "Top Stable Rewiring Genes Comparison", 
+      y = "Stability Score", 
+      x = "Rewiring Genes"
+    ) +
+    theme(
+      legend.position = 'bottom',
+      axis.text.x = element_text(angle = 45, hjust = 1,size = 8),
+      strip.background = element_rect(fill = "white"),
+      strip.text = element_text(face = "bold",size=20)
+    )
+
+Figure_S11A
+
+Figure_S11B <- ggVennDiagram::ggVennDiagram(list(A=stability_res$Split.A[stability_res$Split.A$stability>=0.8,]$gene,
+                                  B=stability_res$Split.B[stability_res$Split.B$stability>=0.8,]$gene),set_size = 20,
+                             label = 'count',label_size = 35,set_color = c('black'),label_color = 'white',edge_size = 4,label_alpha = 0)+ scale_fill_gradient(low = "gray50", high = "gray10") + theme(legend.position = 'none')
+
+transition_genes <- unique(combined_stability[combined_stability$Stable%in%'Intersected',]$gene)
+
+```
+
+# Figure 4B
+```{r, Figure_4B,fig.width=8, fig.height=6}
+
+install.packages(c("glmnet", "survival", "kernelshap", "shapviz"))
+library(glmnet)
+library(survival)
+library(kernelshap)
+library(shapviz)
+
+shap_df <- as.data.frame(t(TCGA_RNAseq_filtered[rownames(TCGA_RNAseq_filtered) %in% transition_genes, ]))
+
+my_custom_model <- list()
+class(my_custom_model) <- "NetworkHubModel"
+
+predict.NetworkHubModel <- function(object, newdata, ...) {
+    rowMeans(as.matrix(newdata))
+}
+
+set.seed(50)
+shap_network_results <- kernelshap(
+    object = my_custom_model,
+    X = shap_df,
+    bg_X = shap_df,
+    pred_fn = predict.NetworkHubModel
+)
+
+shap_viz_network <- shapviz(shap_network_results)
+
+Figure_4B <- sv_importance(shap_viz_network, kind = "beeswarm") +
+    theme_classic(base_size = 14) +
+ # scale_color_continuous(guide = guide_legend(direction = "horizontal", title.position = "top",
+#                             label.position="bottom", label.hjust = 0.5, label.vjust = 0.5,
+#                             label.theme = element_text(angle = 90))) + 
+  theme(legend.position = "bottom",
+        legend.direction = "vertical",
+        legend.text = element_text(angle = 90)) + 
+    labs(
+        title = "SHAP Feature Importance: 15-Gene Transitional Network Hubs",
+        x = "SHAP Value (Impact on Network Rewiring Metric)"
+    )
+
+Figure_4B
+
+top_10_genes <- c("IL6ST", "EDIL3", "SHPRH", "UGCG", "KLHL23", "EHF", "ELK3", "ZNF281", "DPY19L3", "OSMR")
+
+```
+
+
+
+# Figure 4C
+```{r, Figure_4C,fig.width=8, fig.height=6}
+
+transition.genes.exprs <- TCGA_RNAseq_primaries[c('ZNF268',top_10_genes),]
+expr_mat <- as.matrix(transition.genes.exprs)
+
+# Keep only samples with subgroup annotation
+common_samples <- intersect(
+    colnames(expr_mat),
+TCGA_data[!is.na(TCGA_data$ZNF268_groups),]$sampleID)
+
+
+expr_mat   <- expr_mat[, common_samples]
+expr_scaled <- t(scale(t(expr_mat)))
+
+annot_df <- TCGA_data[!is.na(TCGA_data$ZNF268_groups),][
+    match(common_samples, TCGA_data[!is.na(TCGA_data$ZNF268_groups),]$sampleID),
+]
+
+annot_df$ZNF268_groups <- factor(
+    annot_df$ZNF268_groups,
+    levels = c(
+        "Low/Inter_High_ZNF268",
+        "Low/Inter_Low_ZNF268",
+        "High"
+    ),
+    labels = c(
+        "Low/Inter-risk (High ZNF268)",
+        "Low/Inter-risk (Low ZNF268)",
+        "High/Very High-risk"
+    )
+)
+
+# all(annot_df$sampleID == colnames(expr_scaled))
+#TRUE
+
+col_expr <- colorRamp2(
+    c(-2.5, 0, 2.5),
+    c("#053061", "#F7F7F7", "#67001F")
+)
+
+col_subgroup <- c(
+    "Low/Inter-risk (High ZNF268)" = "royalblue",
+    "Low/Inter-risk (Low ZNF268)"  = "skyblue",
+    "High/Very High-risk"          = "gold3"
+)
+
+column_split <- factor(
+    annot_df$ZNF268_groups,
+    levels = c(
+        "Low/Inter-risk (High ZNF268)",
+        "Low/Inter-risk (Low ZNF268)",
+        "High/Very High-risk"
+    )
+)
+
+top_annotation <- HeatmapAnnotation(
+    "ZNF268 subgroups" = annot_df$ZNF268_groups,
+    col = list(
+        "ZNF268 subgroups" = col_subgroup
+    ),
+    show_annotation_name    = TRUE,
+    annotation_name_side    = "left",
+    annotation_name_gp      = gpar(fontsize = 9, fontface = "bold"),
+    border                  = TRUE,
+    show_legend             = TRUE,
+    simple_anno_size        = unit(4, "mm"),
+    annotation_legend_param = list(
+        "ZNF268 subgroups" = list(
+            title          = "ZNF268 subgroups",
+            title_gp       = gpar(fontsize = 9, fontface = "bold"),
+            labels_gp      = gpar(fontsize = 8)
+        )
+    )
+)
+
+gene_fonts  <- ifelse(rownames(expr_scaled) == "ZNF268", 2, 1)
+gene_colors <- ifelse(rownames(expr_scaled) == "ZNF268",
+                      "firebrick", "black")
+
+Figure_4C <- Heatmap(
+    expr_scaled,
+    name   = "Expression\n(Z-score)",
+    col    = col_expr,
+    border = TRUE,cluster_column_slices = F,
+    column_split   = column_split,
+    column_gap     = unit(2, "mm"),
+    cluster_columns = TRUE,
+    show_column_names = FALSE,
+    show_column_dend  = TRUE,
+    column_dend_height = unit(8, "mm"),
+    column_title_gp = gpar(
+        fontsize  = 0,
+        fontface  = "bold"
+    ),
+    column_title_rot = 0,
+    cluster_rows    = TRUE,
+    show_row_dend   = TRUE,
+    show_row_names  = TRUE,
+    row_names_side  = "left",
+    row_dend_side   = "right",
+    row_dend_width  = unit(4, "mm"),
+    row_names_gp    = gpar(
+        font  = gene_fonts,
+        col   = gene_colors,
+        fontsize = 9
+    ),
+    top_annotation = top_annotation,
+    height = unit(6, "cm"),
+    width  = unit(10, "cm"),
+    show_heatmap_legend = TRUE,
+    heatmap_legend_param = list(
+        title          = "Expression\n(Z-score)",
+        title_gp       = gpar(fontsize = 9, fontface = "bold"),
+        labels_gp      = gpar(fontsize = 8),
+        legend_height  = unit(2, "cm")
+    )
+)
+
+draw(
+    Figure_4C,
+    annotation_legend_side = "bottom",
+    heatmap_legend_side    = "bottom",
+    merge_legends          = TRUE,
+    padding = unit(c(3, 3, 3, 3), "mm")
+)
+
+
+```
+
+
+# Figure 4D and 4E and 4F
+```{r, Figure_4D_E_F}
+surv_data <- merge(
+    as.data.frame(TCGA_data[, c("sampleID","PFS_MONTHS", "PFS_EVENT")]), 
+    as.data.frame(t(TCGA_RNAseq_primaries[top_10_genes, ])),by.x='sampleID',by.y='row.names')
+
+surv_data_low <- surv_data[surv_data$sampleID %in% TCGA_data[TCGA_data$NCCN == "Low/Inter",]$sampleID, ]
+
+formula_str <- paste("Surv(PFS_MONTHS, PFS_EVENT) ~", paste(top_10_genes, collapse = " + "))
+cox_model <- coxph(as.formula(formula_str), data = surv_data_low)
+
+
+gene_weights <- coef(cox_model)
+gene_weights <- gene_weights[top_10_genes]
+weighted_score <- as.numeric(t(TCGA_RNAseq_primaries[names(gene_weights), ]) %*% gene_weights)
+names(weighted_score) <- colnames(TCGA_RNAseq_primaries)
+Rewiring.Score <- weighted_score
+
+# all(names(Rewiring.Score)==colnames(TCGA_RNAseq_primaries))
+# TRUE
+
+rewiring.df <- data.frame(
+    sampleID = names(Rewiring.Score),
+    t(TCGA_RNAseq_primaries[c(top_10_genes,'ZNF268'), ]),
+    Rewiring.Score = as.numeric(Rewiring.Score)
+)
+
+rewiring.df <- merge(rewiring.df, TCGA_data, by="sampleID")
+rewiring.df$PSA <- as.numeric(rewiring.df$psa_value)
+rewiring.df$Tumor.stage <- ifelse(rewiring.df$clinical_T%in%c('T1a','T1b','T1c'),'T1 (a/b/c)',
+                                  ifelse(rewiring.df$clinical_T%in%c('T2', 'T2a', 'T2b', 'T2c'),'T2 (a/b/c)',
+                                  ifelse(rewiring.df$clinical_T%in%c('T3a','T3b'),'T3 (a/b)', 
+                                  ifelse(rewiring.df$clinical_T%in%c('T4'),'T4',NA))))
+
+rewiring.df$Gleason <- factor(ifelse(rewiring.df$gleason_score>6,'> 6','= 6'),levels = c('= 6','> 6'))
+
+optimal_cutpoint <- surv_cutpoint(data = rewiring.df[rewiring.df$NCCN == "Low/Inter", ], 
+                         time = 'PFS_MONTHS', 
+                         event = 'PFS_EVENT', 
+                         variables = 'Rewiring.Score')$cutpoint[[1]]
+
+# 3. Apply this purely derived threshold to the entire cohort
+rewiring.df$rewiring.group <- factor(
+    ifelse(rewiring.df$Rewiring.Score >= optimal_cutpoint, "High Score", "Low Score"),
+    levels = c("High Score", "Low Score")
+)
+
+
+rewiring.df.low <- rewiring.df[rewiring.df$NCCN == "Low/Inter", ]
+
+fit.low <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data=rewiring.df.low)
+
+Figure_4D <- survminer::ggsurvplot(
+    fit.low,
+    data = rewiring.df.low,
+    pval        = TRUE,
+    risk.table  = TRUE,
+    palette     = c("#D6604D", "#2166AC"),
+    title       = paste0(
+              "Low/Intermediate Risk"),
+
+    xlab        = "Time (months)",
+    ylab        = "Progression-Free Survival",
+    legend.labs = c("Rewiring Score-High", "Rewiring Score-Low"),
+    ggtheme     = theme_cowplot()
+)
+
+Figure_4D
+
+
+f4d <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data = rewiring.df.low))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data = rewiring.df.low))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+rewiring.df.high <- rewiring.df[rewiring.df$NCCN == "High/veryHigh", ]
+
+
+fit.high <- survfit(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data=rewiring.df.high)
+
+Figure_4E <- survminer::ggsurvplot(
+    fit.high,
+    data = rewiring.df.high,
+    pval        = TRUE,
+    risk.table  = TRUE,
+    palette     = c("#D6604D", "#2166AC"),
+    title       = paste0(
+        "High/very High Risk"),
+    xlab        = "Time (months)",
+    ylab        = "Progression-Free Survival",
+    legend.labs = c("Rewiring Score-High", "Rewiring Score-Low"),
+    ggtheme     = theme_cowplot()
+)
+
+Figure_4E
+
+
+f4e <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data = rewiring.df.high))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ rewiring.group, data = rewiring.df.high))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+Figure_4F <- forplo::forplo(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ Rewiring.Score + ZNF268 + Gleason + Tumor.stage + Age + PSA, 
+                     data = rewiring.df.low), 
+               em = 'HR',
+               row.labels = c('Rewiring Score', 'ZNF268 expression', 'Gleason Grade [> 6]', 'Tumor Stage T2 (a/b/c)','Age','PSA'),
+               prop = F, size = 4, ci.lwd = 3, col = 'royalblue4', insig.col = 'gray', left.align = T, margin.left = 12, 
+               title = 'TCGA Low/Inter-risk patients')
+
+
+
+f4f <- merge(as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ Rewiring.Score + ZNF268 + Gleason + Tumor.stage + Age + PSA, 
+                     data = rewiring.df.low))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(PFS_MONTHS, PFS_EVENT) ~ Rewiring.Score + ZNF268 + Gleason + Tumor.stage + Age + PSA, 
+                     data = rewiring.df.low))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+```
+
+```{r}
+stability_frequencies <- combined_stability %>% filter(Stable == "Intersected")
+
+stability_frequencies <- pivot_wider(stability_frequencies, names_from = Set, values_from = stability)
+
+TCGA_coefs <- merge(gene_weights, dplyr::select(stability_frequencies, gene, `Split A`, `Split B`), by.x = "row.names", by.y = "gene")
+
+TCGA_coefs <- TCGA_coefs %>%
+  dplyr::rename(Coefficient = x) %>%
+  dplyr::rename(Gene = Row.names)
+
+
+```
+
+
+
+
+# Supplemental Figure 12
+```{r, Figure_S12}
+library(timeROC)
+
+roc_analysis <- timeROC(
+    T = rewiring.df.low$PFS_MONTHS,
+    delta = rewiring.df.low$PFS_EVENT,
+    marker = rewiring.df.low$Rewiring.Score,
+    cause = 1,
+    weighting = "marginal",
+    times = c(12,24,36,36, 60),
+    ROC = TRUE
+)
+
+print(roc_analysis$AUC)
+
+plot(roc_analysis, time = 12, col = "blue", lwd = 3, title = FALSE, xlab = "1 - Specificity", ylab = "Sensitivity")
+plot(roc_analysis, time = 24, col = "green4", add = TRUE, lwd = 3, title = FALSE, xlab = "1 - Specificity", ylab = "Sensitivity")
+plot(roc_analysis, time = 36, col = "red", add = TRUE, lwd = 3, title = FALSE, xlab = "1 - Specificity", ylab = "Sensitivity")
+plot(roc_analysis, time = 60, col = "orange", add = TRUE, lwd = 3)
+abline(a = 0, b = 1, linetype = "dashed", col = "gray50")
+legend("bottomright", legend = c(
+    paste0("1-Year Landscape (AUC = ", round(roc_analysis$AUC[1], 2), ")"),
+    paste0("2-Year Landscape (AUC = ", round(roc_analysis$AUC[2], 2), ")"),
+    paste0("3-Year Landscape (AUC = ", round(roc_analysis$AUC[3], 2), ")"),
+    paste0("5-Year Landscape (AUC = ", round(roc_analysis$AUC[4], 2), ")")
+), col = c("blue", "green4","red","orange"), lwd = 3, bty = "n")
+
+
+
+```
+
+
+
+```{r, Figure_S13}
+transition_genes.MSKCC <- ifelse(top_10_genes=='C5orf41','CREBRF',top_10_genes) # use alias
+
+MSKCC_mRNA$Gene <- mapIds(org.Hs.eg.db,
+                          keys = as.character(MSKCC_mRNA$Entrez_Gene_Id),
+                          column = "SYMBOL",
+                          keytype = "ENTREZID",
+                          multiVals = "first")
+
+MSKCC_mRNA <- MSKCC_mRNA[!is.na(MSKCC_mRNA$Gene),]
+MSKCC_mRNA <- MSKCC_mRNA[!duplicated(MSKCC_mRNA$Gene),]
+rownames(MSKCC_mRNA) <- MSKCC_mRNA$Gene
+MSKCC_mRNA <- MSKCC_mRNA[, -c(1, ncol(MSKCC_mRNA))]
+
+
+ext_expr <- MSKCC_mRNA[rownames(MSKCC_mRNA) %in% transition_genes.MSKCC, colnames(MSKCC_mRNA) %in% MSKCC_data$SAMPLE_ID]
+
+ext_expr_scaled <- t(scale(t(ext_expr)))
+
+val_df <- data.frame(
+    SAMPLE_ID = colnames(ext_expr_scaled),
+    ZNF268 = scale(as.numeric(MSKCC_mRNA["ZNF268", colnames(ext_expr_scaled)]))
+)
+val_df <- merge(val_df, MSKCC_data, by = "SAMPLE_ID")
+val_df$Gleason <- factor(ifelse(val_df$GLEASON_SCORE > 6, "> 6", "≤ 6"), levels = c("≤ 6", "> 6"))
+
+val_df.low <- val_df[val_df$NCCN == "Low/Inter", ]
+val_df.low <- val_df.low[!is.na(val_df.low$BCR_FreeTime) & !is.na(val_df.low$BCR_Event_numeric), ]
+val_df.low <- merge(val_df.low, as.data.frame(t(ext_expr_scaled)), by.x = "SAMPLE_ID",by.y='row.names')
+
+val_df.low$Tumor.stage <- ifelse(val_df.low$ClinT_Stage%in%c('T1A','T1B','T1C'),'T1 (a/b/c)',
+                                 ifelse(val_df.low$ClinT_Stage%in%c('T2', 'T2A', 'T2B', 'T2C'),'T2 (a/b/c)',
+                                        ifelse(val_df.low$ClinT_Stage%in%c('T3A','T3B'),'T3 (a/b)',
+                                               ifelse(val_df.low$ClinT_Stage%in%c('T4'),'T4',NA))))
+
+
+
+# Re-weighting for Microarray
+formula_mskcc <- as.formula(paste("Surv(BCR_FreeTime, BCR_Event_numeric) ~", paste(transition_genes.MSKCC, collapse = " + ")))
+native_mskcc_model <- coxph(formula_mskcc, data = val_df.low)
+
+val_df.low$native_rewiring_score <- c(scale(native_mskcc_model$linear.predictors))
+res.cat.native <- surv_categorize(surv_cutpoint(val_df.low,time ="BCR_FreeTime",event = "BCR_Event_numeric", variables = "native_rewiring_score"))
+km_fit.native <- survfit(Surv(BCR_FreeTime, BCR_Event_numeric) ~ native_rewiring_score, data = res.cat.native)
+
+
+
+
+val_df.low.filtered <- subset(val_df.low, Race != "Other")
+val_df.low.filtered$Race <- factor(val_df.low.filtered$Race)
+
+final_mskcc_model <- coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ native_rewiring_score+ZNF268+Gleason+Tumor.stage+`ERG fusion`+Age+PreTxPSA+Race,data = val_df.low.filtered)
+
+Figure_S13 <- forplo::forplo(
+    final_mskcc_model,
+    em = 'HR',
+    row.labels = c('Rewiring Score (Native)', 'ZNF268 expression', 'Gleason Grade [> 6]','Tumor Stage T2 (a/b/c)','ERG fusion [Negative]','ERG fusion [Positive]','Age','PSA','Ancestry [Black]'),
+    prop = FALSE,
+    size = 4,
+    ci.lwd = 3,
+    col = 'royalblue4',
+    insig.col = 'gray',
+    left.align = TRUE,
+    margin.left = 15,
+    title = 'MSKCC Low/Inter Risk'
+)
+
+
+s13 <- merge(as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ native_rewiring_score+ZNF268+Gleason+Tumor.stage+`ERG fusion`+Age+PreTxPSA+Race,data = val_df.low.filtered))[["coefficients"]]),
+             as.data.frame(summary(coxph(Surv(BCR_FreeTime, BCR_Event_numeric) ~ native_rewiring_score+ZNF268+Gleason+Tumor.stage+`ERG fusion`+Age+PreTxPSA+Race,data = val_df.low.filtered))[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+```
+
+
+
+
+# Long et al. 2014 Cohort
+
+
+```{r}
+library(readxl)
+Long2014_RNAseq.df <- fread("/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/GSE54460_norm_counts_TPM_GRCh38.p13_NCBI.tsv", data.table = FALSE)
+
+Long2014_RNAseq.IDs <- fread("/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/GSE54460_series.IDs.txt", data.table = FALSE)
+
+Long2014_gene_annotations <- fread("/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/Human.GRCh38.p13.annot.tsv", data.table = FALSE)
+
+Long2014_clinical_data_raw <- read_xlsx("/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/00085472can132699-sup-tab2.xlsx")
+
+
+Long2014_series_matrix_raw <- read.table("/Users/alexandrarafeletou/Documents/Projects/Primary_PCa/GSE54460_series_matrix.txt", sep = "\t")
+```
+
+
+
+
+```{r}
+
+Long2014_RNAseq.IDs <- as.data.frame(t(Long2014_RNAseq.IDs[,-1])) %>%
+  rownames_to_column(var = "External_ID") %>%
+  dplyr::rename(GEO_accession = V1)
+
+
+TCGA_coefs <- merge(TCGA_coefs, dplyr::select(Long2014_gene_annotations, GeneID, Symbol), 
+                    by.x = "Gene",
+                    by.y = "Symbol")
+
+#Entrez for ZNF268: 10795
+
+```
+
+```{r}
+Long2014_RNAseq.df <- Long2014_RNAseq.df %>%
+  filter(GeneID %in% c("10795", TCGA_coefs$GeneID))
+
+Long2014_RNAseq.df <- merge(Long2014_RNAseq.df, dplyr::select(Long2014_gene_annotations, GeneID, Symbol), 
+                    by.x = "GeneID",
+                    by.y = "GeneID")
+
+Long2014_RNAseq.df <- Long2014_RNAseq.df %>%
+  column_to_rownames(var = "Symbol") %>%
+  dplyr::select(-GeneID)
+
+Long2014_RNAseq.df <- as.data.frame(t(Long2014_RNAseq.df))
+
+Long2014_RNAseq.df <- log2(Long2014_RNAseq.df + 1)
+
+
+
+```
+
+
+
+```{r}
+
+duplicates_Long2014_clinical_data <- Long2014_clinical_data_raw %>% 
+  filter(`External ID` %in% c("UTPC004", "UTPC009", "UTPC019", "UTPC021", "UTPC029", "UTPC034"))
+
+
+duplicates_RNAseqIDs <- Long2014_RNAseq.IDs %>%
+  filter(External_ID %in% c("UTPC004", "UTPC004-2", 
+                            "UTPC009", "UTPC009-2", 
+                            "UTPC019", "UTPC019-2",
+                            "UTPC021", "UTPC021-2",
+                            "UTPC029", "UTPC029-2",
+                            "UTPC034", "UTPC034-2"))
+```
+
+
+```{r}
+Long2014_series_matrix <- as.data.frame(t(Long2014_series_matrix_raw))[-1, ]
+
+colnames(Long2014_series_matrix) <- c("Sample_title", "GEO_accession", "CGSR_ID", "External_ID")
+
+
+Long2014_series_matrix$CGSR_ID <- gsub("cgsr id: ", "", Long2014_series_matrix$CGSR_ID)
+Long2014_series_matrix$External_ID <- gsub("external id: ", "", Long2014_series_matrix$External_ID)
+Long2014_series_matrix$Eq_to_RNAseq <- gsub("Prostate_", "", Long2014_series_matrix$Sample_title)
+
+
+duplicates_Long2014_series_matrix <- Long2014_series_matrix %>%
+  filter(External_ID %in% c("UTPC004", "UTPC009", "UTPC019", "UTPC021", "UTPC029", "UTPC034"))
+```
+
+
+```{r}
+Long2014_lacking_RNAseq <- setdiff(Long2014_series_matrix$GEO_accession, row.names(Long2014_RNAseq.df))
+
+Long2014_lacking_RNAseq_df <- Long2014_series_matrix %>%
+  filter(GEO_accession %in% Long2014_lacking_RNAseq)
+```
+
+
+```{r}
+
+Long2014_clinical_data <- Long2014_clinical_data_raw %>% filter(!`CGSR ID` %in% c("CM.1-0001.1", 
+                                                                "CM.1-0002.1", 
+                                                                "CM.1-0003.1", 
+                                                                "UTPC021", 
+                                                                "CM.1-0005.1", 
+                                                                "UTPC034"))
+Long2014_series_matrix_filtered <- Long2014_series_matrix %>% filter(!CGSR_ID %in% c("CM.1-0001.1", 
+                                                                "CM.1-0002.1", 
+                                                                "CM.1-0003.1", 
+                                                                "UTPC021", 
+                                                                "CM.1-0005.1", 
+                                                                "UTPC034"))
+```
+
+
+
+
+```{r}
+Long2014_data_all <- merge(Long2014_clinical_data, dplyr::select(Long2014_series_matrix_filtered, External_ID, GEO_accession), by.x = "External ID", by.y =  "External_ID")
+
+
+Long2014_data_all <- merge(Long2014_data_all, Long2014_RNAseq.df, by.x = "GEO_accession", by.y = "row.names")
+```
+
+
+
+
+```{r}
+
+Long2014_data_all$BCR <- as.numeric(Long2014_data_all$BCR)
+Long2014_data_all$race <- as.factor(Long2014_data_all$race)
+
+Long2014_data_all$tgleason <- as.numeric(Long2014_data_all$tgleason)
+Long2014_data_all$Gleason <- as.factor(ifelse(Long2014_data_all$tgleason>=7,'≥7','<7'))
+Long2014_data_all$Months_BCR <- as.numeric(Long2014_data_all$`Months to BCR`)
+Long2014_data_all$tFU <- as.numeric(Long2014_data_all$`Months total F/U`)
+Long2014_data_all$PrePSA <- as.numeric(Long2014_data_all$prepsa)
+
+
+
+table(Long2014_data_all$pSpTage)
+
+
+Long2014_data_all$pStage_individual <- ifelse(Long2014_data_all$pSpTage%like%'1','P1',
+                                      ifelse(Long2014_data_all$pSpTage%like%'2','P2',
+                                             ifelse(Long2014_data_all$pSpTage%like%'3','P3',
+                                                    ifelse(Long2014_data_all$pSpTage%like%'4','P4',
+                                                           Long2014_data_all$pSpTage))))
+
+Long2014_data_all <- Long2014_data_all %>%
+  mutate(pStage_detailed = case_when(
+    pSpTage %in% c("pT1C") ~ "P1",
+    pSpTage %in% c("pT2", "pT2A", "pT2B", "pT2C") ~ "P2",
+    pSpTage %in% c("pT3", "pT3A", "pT3B") ~ "P3",
+    pSpTage %in% c("pT4") ~ "P4",
+    TRUE ~ NA
+  ))
+
+
+
+Long2014_data_all <- Long2014_data_all %>%
+    mutate(pStage_grouped = case_when(
+            pSpTage %in% c("pT1C", "pT2", "pT2A", "pT2B", "pT2C") ~ "Organ-Confined (pT1/pT2)",
+            pSpTage %in% c("pT3", "pT3A", "pT3B", "pT4")          ~ "Advanced (pT3/pT4)",
+            TRUE ~ NA
+        ),
+        # Set Organ-Confined as the reference baseline
+        pStage_grouped = factor(pStage_grouped, levels = c("Organ-Confined (pT1/pT2)", "Advanced (pT3/pT4)"))
+    )
+
+
+table(Long2014_data_all$pStage_grouped)
+
+
+Long2014_data_final <- Long2014_data_all %>%
+  filter(!is.na(pStage_grouped))
+
+
+
+
+```
+
+
+```{r}
+
+
+Long2014_multivariable.model_ZNF268 <- (coxph(Surv(tFU, BCR) ~ ZNF268 + age + PrePSA + Gleason + pStage_grouped, data = Long2014_data_final))
+
+
+
+
+
+Figure_S5 <- forplo::forplo(Long2014_multivariable.model_ZNF268,
+               em = 'HR',
+               row.labels = c('ZNF268', 'Age','Pre-PSA','Gleason Grade ≥ 7','P-Stage\nAdvanced (T3/T4)'),
+               prop = F,
+               size = 4,
+               ci.lwd = 3,
+               col = 'royalblue4',
+               insig.col = 'gray',
+               left.align = T,
+               margin.left = 11)
+
+
+
+
+s5 <- merge(as.data.frame(summary(Long2014_multivariable.model_ZNF268)[["coefficients"]]),
+             as.data.frame(summary(Long2014_multivariable.model_ZNF268)[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+```
+
+
+
+```{r}
+Long2014_rw_genes_df <- Long2014_data_final %>%
+  column_to_rownames(var = "GEO_accession") %>%
+  dplyr::select(any_of(TCGA_coefs$Gene))
+
+
+colnames(Long2014_rw_genes_df) == TCGA_coefs$Gene
+
+
+Long2014_RW_score <- as.matrix(Long2014_rw_genes_df) %*% TCGA_coefs$Coefficient
+colnames(Long2014_RW_score) <- "Rewiring_score"
+
+Long2014_data_final <- merge(Long2014_data_final, Long2014_RW_score, by.x = "GEO_accession", by.y = "row.names")
+```
+
+
+
+
+
+# Figure 4G
+```{r, Figure_4G}
+Long2014_localized_df <- Long2014_data_final %>% filter(pStage_grouped == "Organ-Confined (pT1/pT2)")
+  
+
+  
+
+
+Long2014_multivariable.model_RWScore_Localized  <- (coxph(Surv(tFU, BCR) ~ Rewiring_score + ZNF268 + age + PrePSA + Gleason , data = Long2014_localized_df))
+
+
+
+
+
+Figure_4G <- forplo::forplo(Long2014_multivariable.model_RWScore_Localized ,
+               em = 'HR',
+               row.labels = c('Rewiring score', 'ZNF268', 'Age','Pre-PSA','Gleason Grade ≥ 7'),
+               prop = F,
+               size = 4,
+               ci.lwd = 3,
+               col = 'royalblue4',
+               insig.col = 'gray',
+               left.align = T,
+               margin.left = 11)
+
+
+
+f4g <- merge(as.data.frame(summary(Long2014_multivariable.model_RWScore_Localized )[["coefficients"]]),
+             as.data.frame(summary(Long2014_multivariable.model_RWScore_Localized )[["conf.int"]]),
+             by.x = "row.names",
+             by.y = "row.names")
+
+
+
+```
+
+
+
+
